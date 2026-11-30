@@ -1964,9 +1964,27 @@ function renderWeekReportHtml(data, opts) {
 }
 
 /* ---- sending it ---- */
+// Two ways to send: (1) from your own Gmail, through a small Google Apps Script you deploy (GMAIL_SCRIPT_URL + GMAIL_SCRIPT_SECRET), or
+// (2) Resend (RESEND_API_KEY). Gmail is used if it's set up.
+const emailMethod = (env) => env.GMAIL_SCRIPT_URL ? 'gmail' : env.RESEND_API_KEY ? 'resend' : null;
+async function sendEmailNow(env, m) {
+  const mime = (n) => /\.pdf$/i.test(n) ? 'application/pdf' : 'text/html';
+  if (env.GMAIL_SCRIPT_URL) {
+    const r = await fetch(env.GMAIL_SCRIPT_URL, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ secret: env.GMAIL_SCRIPT_SECRET || '', to: m.to, subject: m.subject, html: m.html, fromName: 'Gun Cotton Dashboard', attachments: m.attachments.map((a) => ({ filename: a.filename, content: a.content, type: mime(a.filename) })) }) });
+    const txt = await r.text().catch(() => ''); let j = null; try { j = JSON.parse(txt); } catch (e) {}
+    if (j && j.ok) return { ok: true, via: 'gmail' };
+    return { ok: false, error: 'Your Gmail script said no: ' + String((j && j.error) || ('it answered with status ' + r.status + ' (check the web app is deployed to "Anyone")')).slice(0, 200) };
+  }
+  const res = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: env.REPORT_FROM || 'Gun Cotton Dashboard <onboarding@resend.dev>', to: m.to, subject: m.subject, html: m.html, attachments: m.attachments }) });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) return { ok: false, error: 'Resend said no (' + res.status + '): ' + String(j.message || j.error || '').slice(0, 200) };
+  return { ok: true, via: 'resend', id: j.id || null };
+}
 async function sendWeeklyReport(env, weekStart, opts) {
   opts = opts || {};
-  if (!env.RESEND_API_KEY) return { ok: false, error: 'RESEND_API_KEY is not set in Cloudflare yet' };
+  if (!emailMethod(env)) return { ok: false, error: 'No email sending is set up yet (add GMAIL_SCRIPT_URL and GMAIL_SCRIPT_SECRET, or RESEND_API_KEY, in Cloudflare)' };
   const to = String(env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean);
   if (!to.length) return { ok: false, error: 'REPORT_EMAIL_TO is not set in Cloudflare yet' };
   const week = weekStart || lastWeekStart(), data = await buildWeekReport(env, week);
@@ -1982,11 +2000,9 @@ async function sendWeeklyReport(env, weekStart, opts) {
       else pdfNote = 'PDF not made (' + r.status + ')';
     } catch (e) { pdfNote = 'PDF not made: ' + String(e && e.message || e).slice(0, 80); }
   }
-  const res = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: env.REPORT_FROM || 'Gun Cotton Dashboard <onboarding@resend.dev>', to, subject: 'Weekly summary · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short' }), html: summaryHtml, attachments }) });
-  const j = await res.json().catch(() => ({}));
-  if (!res.ok) return { ok: false, error: 'Resend said no (' + res.status + '): ' + String(j.message || j.error || '').slice(0, 200), week };
-  return { ok: true, week, to, id: j.id || null, attached: attachments.map((a) => a.filename), pdfNote };
+  const sent = await sendEmailNow(env, { to, subject: 'Weekly summary · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short' }), html: summaryHtml, attachments });
+  if (!sent.ok) return { ok: false, error: sent.error, week };
+  return { ok: true, week, to, via: sent.via, attached: attachments.map((a) => a.filename), pdfNote };
 }
 
 export default {
@@ -2361,7 +2377,7 @@ export default {
     if (path === '/api/report-status') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       let last = null; try { last = JSON.parse(await env.TOKENS.get('report:last') || 'null'); } catch (e) {}
-      return json({ emailKeySet: !!env.RESEND_API_KEY, recipients: String(env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean), from: env.REPORT_FROM || 'Gun Cotton Dashboard <onboarding@resend.dev>',
+      return json({ emailKeySet: !!emailMethod(env), emailMethod: emailMethod(env), recipients: String(env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean), from: env.REPORT_FROM || 'Gun Cotton Dashboard <onboarding@resend.dev>',
         linkInEmail: !!env.PUBLIC_URL, pdfSetUp: !!(env.CF_ACCOUNT_ID && env.CF_API_TOKEN), defaultWeek: lastWeekStart(), schedule: 'every Monday at 6:00am Brisbane time (set in wrangler.toml)', lastSend: last });
     }
     if (path === '/api/roster-forecast') {
