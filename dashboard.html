@@ -708,7 +708,7 @@ async function loadReportTab(){
   if(status){
     const yes = (b, t)=> '<span style="color:'+(b?'var(--good)':'var(--warn)')+'">'+(b?'✓':'•')+'</span> '+t;
     const last = status.lastSend ? (status.lastSend.ok ? 'Last sent '+new Date(status.lastSend.at).toLocaleString('en-AU',{timeZone:'Australia/Brisbane',weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})+(status.lastSend.manual?' (sent by hand)':'') : '<span style="color:var(--bad)">Last attempt failed: '+escHtml(status.lastSend.error||'')+'</span>') : 'Nothing has been sent yet';
-    st.innerHTML = yes(status.emailKeySet, 'Email service key '+(status.emailKeySet?'saved':'not saved yet (RESEND_API_KEY)'))+'<br>'+
+    st.innerHTML = yes(status.emailKeySet, status.emailKeySet ? ('Sends from '+(status.emailMethod==='gmail' ? 'your Gmail (through your Google script)' : 'Resend')) : 'No email sending set up yet')+'<br>'+
       yes(status.recipients.length>0, status.recipients.length ? 'Goes to '+escHtml(status.recipients.join(', ')) : 'No recipients yet (REPORT_EMAIL_TO)')+'<br>'+
       yes(status.pdfSetUp, status.pdfSetUp ? 'A PDF is attached as well' : 'Only an HTML file is attached (no PDF set up)')+'<br>'+
       yes(true, 'Sent automatically '+escHtml(status.schedule))+'<br>'+last;
