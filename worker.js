@@ -722,6 +722,7 @@ function applyTimeOverrides(rows) {
 // (until they clock off) counts at their normal place, which for the cafe is front of house. The Cart hours come from the
 // shift itself, or from a time range written in its location/position name ("Cart 8-11").
 const CART_RE = /\bcart\b/i;
+const LEAVE_RE = /\bleave\b|\bannual\b|\bsick\b|\bcarer'?s?\b|\bRDO\b|\bTOIL\b|\bunavailab/i;
 function cartTimeRange(text, day) {
   const m = String(text || '').match(/(\d{1,2})(?::?(\d{2}))?\s*(am|pm)?\s*(?:-|–|—|to)\s*(\d{1,2})(?::?(\d{2}))?\s*(am|pm)?/i);
   if (!m) return null;
@@ -836,7 +837,7 @@ function spreadHourly(map, r, total, day) {
 }
 async function roublerWages(env, from, to) {
   const incToday = to >= toBrisbane(new Date()).dateStr;
-  return cached(env, 'rbw46:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
+  return cached(env, 'rbw47:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
     const token = await roublerRefresh(env);
     const today = toBrisbane(new Date()).dateStr;
     const start = from + 'T00:00:00+10:00', end = to + 'T23:59:59+10:00';
@@ -945,6 +946,8 @@ async function roublerWages(env, from, to) {
         return c || { venue: 'guncotton', section: 'foh' };
       });
     }
+    // Leave isn't time worked at the venue, so it stays out of the wage % and the hours. (Rows whose position or location is a kind of leave.)
+    rows = rows.filter((r) => !LEAVE_RE.test(((r.position && r.position.name) || '') + ' ' + ((r.location && r.location.name) || '')));
     rows = rows.filter((r) => !notWorkedOn(r.employee && r.employee.fullName, toBrisbane(new Date(r.startTime)).dateStr));
     rows = applyTimeOverrides(rows);
     const rate = {}; let allCost = 0, allHrs = 0;
@@ -1049,7 +1052,7 @@ async function roublerEmployeeList(env, token) {
 const KITCHEN_FOOD_RE = /kitchen|kids?\s*food|^food$|breakfast|lunch|dinner|all\s*day|special|^sides?$|focaccia|smoothie\s*bowl|open\s*food/i;
 async function rosterForecast(env, venue, days) {
   const today = toBrisbane(new Date()).dateStr, from = addDaysStr(today, 1), to = addDaysStr(today, days);
-  return cached(env, 'rfc8:' + venue + ':' + from + ':' + days, 300, async () => {
+  return cached(env, 'rfc9:' + venue + ':' + from + ':' + days, 300, async () => {
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -2073,7 +2076,7 @@ export default {
         return json({ matches: hits.map((e) => {
           const mine = ((ts && ts.data && ts.data.timesheets) || []).filter((t) => t.employee && t.employee.id === e.id && t.hours > 0);
           return { name: String(e.fullName || '').replace(/\s+/g, ' ').trim(), payType: e.payType, payBasis: e.payBasis, payRate: e.payRate, payHoursPerWeek: e.payHoursPerWeek, payLevel: e.payLevel && e.payLevel.name,
-            lastThreeWeeksTimesheets: mine.slice(-8).map((t) => ({ day: toBrisbane(new Date(t.startTime)).dateStr, hours: Math.round(t.hours * 100) / 100, costPerHour: t.cost != null ? Math.round(t.cost / 100 / t.hours * 100) / 100 : null, status: t.status })) };
+            lastThreeWeeksTimesheets: mine.map((t) => ({ day: toBrisbane(new Date(t.startTime)).dateStr, hours: Math.round(t.hours * 100) / 100, cost: t.cost != null ? Math.round(t.cost) / 100 : null, costPerHour: t.cost != null ? Math.round(t.cost / 100 / t.hours * 100) / 100 : null, status: t.status })).sort((a, b) => a.day.localeCompare(b.day)) };
         }) });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
     }
@@ -2086,6 +2089,20 @@ export default {
         const d = await roublerGraphQL(env, { operationName: 'Ef', query: 'query Ef { __type(name: "Employee") { fields { name type { name kind ofType { name kind ofType { name kind } } } } } }' }, {}, token);
         const fields = ((d && d.data && d.data.__type && d.data.__type.fields) || []).map((f) => f.name + ': ' + typeStr(f.type));
         return json({ payRelated: fields.filter((f) => /pay|rate|hist|effect|version|wage|salar|award|level|commenc/i.test(f)), allFieldCount: fields.length });
+      } catch (e) { return json({ error: String(e && e.message || e) }); }
+    }
+    // Read-only: does Roubler's API offer leave / absence information? Lists any queries about it and their fields.
+    if (path === '/api/roubler-leave-check') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      try {
+        const token = await roublerRefresh(env);
+        const typeStr = (t) => !t ? '?' : t.kind === 'NON_NULL' ? typeStr(t.ofType) + '!' : t.kind === 'LIST' ? '[' + typeStr(t.ofType) + ']' : t.name;
+        const baseName = (t) => !t ? null : (t.name || baseName(t.ofType));
+        const d = await roublerGraphQL(env, { operationName: 'Lv', query: 'query Lv { __schema { queryType { name } types { name kind fields { name args { name type { name kind ofType { name kind ofType { name kind } } } } type { name kind ofType { name kind ofType { name kind } } } } } } }' }, {}, token);
+        const types = (d && d.data && d.data.__schema && d.data.__schema.types) || [], by = {}; types.forEach((t) => { by[t.name] = t; });
+        const root = by[d.data.__schema.queryType.name] || { fields: [] }, rx = /leave|absence|unavailab|timeoff|time_off/i;
+        const queries = (root.fields || []).filter((f) => rx.test(f.name)).map((f) => ({ name: f.name, args: (f.args || []).map((a) => a.name + ': ' + typeStr(a.type)), returns: typeStr(f.type), fields: ((by[baseName(f.type)] || {}).fields || []).map((x) => x.name + ': ' + typeStr(x.type)) }));
+        return json({ leaveQueries: queries, otherTypesAboutLeave: types.filter((t) => rx.test(t.name)).map((t) => t.name) });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
     }
     if (path === '/api/roster-forecast') {
