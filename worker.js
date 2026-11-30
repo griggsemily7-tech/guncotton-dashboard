@@ -683,7 +683,8 @@ const VENUE_OVERRIDES = [
 // to remove the shift or timesheet in Roubler; this is for when that isn't done.
 const NOT_WORKED = [
   { name: 'jacinta borges', from: '2026-11-10', to: '2026-11-10' },
-  { name: 'jamey bartholomew', from: '2026-11-14', to: '2026-11-15' }   // spelled "Jamey" in Roubler
+  { name: 'jamey bartholomew', from: '2026-11-14', to: '2026-11-15' },   // spelled "Jamey" in Roubler
+  { name: 'zayne pokarier', from: '2026-11-28', to: '2026-11-28' }
 ];
 const notWorkedOn = (fullName, day) => {
   const n = String(fullName || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -837,7 +838,7 @@ function spreadHourly(map, r, total, day) {
 }
 async function roublerWages(env, from, to) {
   const incToday = to >= toBrisbane(new Date()).dateStr;
-  return cached(env, 'rbw47:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
+  return cached(env, 'rbw48:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
     const token = await roublerRefresh(env);
     const today = toBrisbane(new Date()).dateStr;
     const start = from + 'T00:00:00+10:00', end = to + 'T23:59:59+10:00';
@@ -2026,7 +2027,7 @@ export default {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(to || '') || to < from) return json({ error: 'bad range' }, 400);
       try {
         const today = toBrisbane(new Date()).dateStr;
-        const res = await cached(env, 'cs2:' + from + ':' + to, to >= today ? 60 : 600, async () => {
+        const res = await cached(env, 'cs3:' + from + ':' + to, to >= today ? 60 : 600, async () => {
           const budget = { left: 6 };
           const [wr, sales] = await Promise.all([roublerWages(env, from, to), gcDaily(env, from, to, budget)]);
           const kitchen = {}; let kPending = 0;
