@@ -614,10 +614,44 @@ const superRateOn = (dateStr) => (SUPER_RATES.find(([from]) => dateStr >= from) 
 const PERSON_RATES = {
   'emily griggs': { rate: 30.36 },
   'sunil regmi': { rate: 36.17, leave: true },
-  'maria maldonado daza': { rate: 35.78, leave: true }
+  'maria maldonado daza': { rate: 35.78, leave: true },
+  'lexi thorn': { rate: 34.96, auto: true },
+  'ruby underwood': { rate: 19.83, under18: true }   // under 18: super only in a week over 30 hours (add dob: 'YYYY-MM-DD' to switch on her 18th automatically)
 };
 const personOf = (r) => PERSON_RATES[String((r.employee && r.employee.fullName) || '').toLowerCase().replace(/\s+/g, ' ').trim()] || null;
-const personRateOf = (r) => { const p = personOf(r); return p ? p.rate : null; };
+// auto: true = use the base rate held in Roubler for that person (so a rate change in Roubler flows through within the hour),
+// falling back to the number here if Roubler has none or it doesn't look like an hourly rate.
+// The dashboard remembers each auto person's rate and the day it first saw it change, so earlier days keep the old rate and
+// the new rate starts on the day it changed. (history: [{ from: 'YYYY-MM-DD', rate }] in PERSON_RATES adds known past rates by hand.)
+let RATEHIST = {}, RATEHIST_T = 0;
+const nameKey = (n) => String(n || '').toLowerCase().replace(/\s+/g, ' ').trim();
+async function ensureRateHist(env) {
+  if (Date.now() - RATEHIST_T < 300000) return;
+  try { const raw = await env.TOKENS.get('ratehist:v1'); RATEHIST = raw ? JSON.parse(raw) : {}; RATEHIST_T = Date.now(); } catch (e) {}
+}
+async function recordRateChanges(env, empRes) {
+  await ensureRateHist(env);
+  const today = toBrisbane(new Date()).dateStr; let changed = false;
+  ((empRes && empRes.data && empRes.data.employees) || []).forEach((e) => {
+    const key = nameKey(e.fullName), p = PERSON_RATES[key];
+    if (!p || !p.auto) return;
+    const v = parseFloat(e.payRate); if (!(v >= 10 && v <= 200)) return;
+    const h = RATEHIST[key] || (RATEHIST[key] = []);
+    if (!h.length) { h.push({ from: '2000-01-01', rate: v }); changed = true; }
+    else if (h[h.length - 1].rate !== v) { h.push({ from: today, rate: v }); changed = true; }
+  });
+  if (changed) { try { await env.TOKENS.put('ratehist:v1', JSON.stringify(RATEHIST)); } catch (e) {} }
+}
+const personRateOf = (r, info, day) => {
+  const p = personOf(r); if (!p) return null;
+  if (p.auto) {
+    const key = nameKey(r.employee && r.employee.fullName);
+    const hist = [...(p.history || []), ...(RATEHIST[key] || [])].sort((a, b) => String(a.from).localeCompare(String(b.from)));
+    if (hist.length) { let rate = hist[0].rate; hist.forEach((h) => { if (h.from <= (day || '9999-12-31')) rate = h.rate; }); return rate; }
+    if (info && r.employee && info[r.employee.id]) { const v = parseFloat(info[r.employee.id].payRate); if (v >= 10 && v <= 200) return v; }
+  }
+  return p.rate;
+};
 // New-person trials are paid a flat rate and no super. A trial is anyone whose name or position in Roubler says "trial".
 const TRIAL_RATE = 30;   // dollars an hour
 const isTrialRow = (r) => /trial/i.test((r.employee && r.employee.fullName) || '') || /trial/i.test((r.position && r.position.name) || '');
@@ -802,15 +836,15 @@ function spreadHourly(map, r, total, day) {
 }
 async function roublerWages(env, from, to) {
   const incToday = to >= toBrisbane(new Date()).dateStr;
-  return cached(env, 'rbw41:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
+  return cached(env, 'rbw46:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
     const token = await roublerRefresh(env);
     const today = toBrisbane(new Date()).dateStr;
     const start = from + 'T00:00:00+10:00', end = to + 'T23:59:59+10:00';
     const inclToday = to >= today && from <= today;
     // The staff list rarely changes, so it's kept in this server's memory for up to an hour (never saved to storage).
     const empP = (ROUBLER_EMP_MEMO.t && Date.now() - ROUBLER_EMP_MEMO.t < 3600000) ? Promise.resolve(ROUBLER_EMP_MEMO.v)
-      : roublerGraphQL(env, { operationName: 'Emp', query: 'query Emp { employees { id fullName payBasis payType payLevel { id name } position { name } person { dateOfBirth } } }' }, {}, token)
-          .then((v) => { ROUBLER_EMP_MEMO.v = v; ROUBLER_EMP_MEMO.t = Date.now(); return v; });
+      : roublerGraphQL(env, { operationName: 'Emp', query: 'query Emp { employees { id fullName payBasis payType payRate payLevel { id name } position { name } person { dateOfBirth } } }' }, {}, token)
+          .then(async (v) => { ROUBLER_EMP_MEMO.v = v; ROUBLER_EMP_MEMO.t = Date.now(); await recordRateChanges(env, v); return v; });
     const tsP = roublerGraphQL(env, { operationName: 'Ts', query: 'query Ts($s: DateTime!, $e: DateTime!) { timesheets(startTime: $s, endTime: $e, includePending: true) { startTime endTime hours cost status employee { id fullName } location { name } position { name } } }' }, { s: start, e: end }, token);
     const shP = inclToday ? roublerGraphQL(env, { operationName: 'Sh', query: 'query Sh($s: DateTime!, $e: DateTime!) { shifts(startTime: $s, endTime: $e, includeCostings: true) { startTime endTime hours cost published employee { id fullName } location { name } position { name } } }' }, { s: today + 'T00:00:00+10:00', e: today + 'T23:59:59+10:00' }, token) : Promise.resolve(null);
     const pastEnd = (to < today ? to : addDaysStr(today, -1));
@@ -833,10 +867,12 @@ async function roublerWages(env, from, to) {
       mainPos[e.id] = e.position && e.position.name;
       // Only the birth date's year/month/day is used, to work out if someone is under 18.
       // Roubler pay type 2 = salary. (Pay basis alone isn't enough: some casuals have an annual figure entered.)
-      info[e.id] = { salaried: e.payType === 2, level: e.payLevel && e.payLevel.id, dob: e.person && e.person.dateOfBirth ? String(e.person.dateOfBirth).slice(0, 10) : null };
+      info[e.id] = { setup: PERSON_RATES[nameKey(e.fullName)] || null, salaried: e.payType === 2, payRate: e.payRate, level: e.payLevel && e.payLevel.id, dob: e.person && e.person.dateOfBirth ? String(e.person.dateOfBirth).slice(0, 10) : null };
     });
     const under18 = (id, dateStr) => {
-      const d = info[id] && info[id].dob; if (!d) return false;
+      const su = info[id] && info[id].setup;
+      if (su && su.under18 && !su.dob) return true;   // marked under 18 by hand
+      const d = (su && su.dob) || (info[id] && info[id].dob); if (!d) return false;
       const [y, m, dd] = d.split('-').map(Number), [Y, M, D] = dateStr.split('-').map(Number);
       return (Y - y - ((M < m || (M === m && D < dd)) ? 1 : 0)) < 18;
     };
@@ -912,7 +948,7 @@ async function roublerWages(env, from, to) {
     rows = rows.filter((r) => !notWorkedOn(r.employee && r.employee.fullName, toBrisbane(new Date(r.startTime)).dateStr));
     rows = applyTimeOverrides(rows);
     const rate = {}; let allCost = 0, allHrs = 0;
-    rows.forEach((r) => { if (r.cost != null && r.hours > 0 && !isTrialRow(r) && personRateOf(r) == null) { const id = r.employee && r.employee.id; const x = rate[id] || (rate[id] = { c: 0, h: 0 }); x.c += r.cost / 100; x.h += r.hours; allCost += r.cost / 100; allHrs += r.hours; } });
+    rows.forEach((r) => { if (r.cost != null && r.hours > 0 && !isTrialRow(r) && personRateOf(r, info) == null) { const id = r.employee && r.employee.id; const x = rate[id] || (rate[id] = { c: 0, h: 0 }); x.c += r.cost / 100; x.h += r.hours; allCost += r.cost / 100; allHrs += r.hours; } });
     const avg = allHrs ? allCost / allHrs : 0;
     // Average hourly cost per award pay level (e.g. "Level 2 - Casual"), from staff on that level whose
     // shifts Roubler has costed. Used before the overall average, as it's much closer to the person's real rate.
@@ -949,7 +985,7 @@ async function roublerWages(env, from, to) {
       const f = r.kind === 'shift' ? r.frac : 1;
       let cost = r.cost != null ? r.cost / 100 : null, est = false;
       const trial = isTrialRow(r);
-      const setRate = personRateOf(r);
+      const setRate = personRateOf(r, info, toBrisbane(new Date(r.startTime)).dateStr);
       if (trial) { cost = (r.hours || 0) * TRIAL_RATE; est = false; }   // flat trial rate, whatever Roubler says
       else if (setRate != null) { cost = (r.hours || 0) * setRate; est = false; }   // a set hourly rate for this person (PERSON_RATES)
       else if (cost == null) {
@@ -1006,14 +1042,14 @@ async function roublerWages(env, from, to) {
 // ---- Roster preview: rostered wages for upcoming days vs the usual sales for that weekday ----
 async function roublerEmployeeList(env, token) {
   if (ROUBLER_EMP_MEMO.t && Date.now() - ROUBLER_EMP_MEMO.t < 3600000) return ROUBLER_EMP_MEMO.v;
-  const v = await roublerGraphQL(env, { operationName: 'Emp', query: 'query Emp { employees { id fullName payBasis payType payLevel { id name } position { name } person { dateOfBirth } } }' }, {}, token);
-  ROUBLER_EMP_MEMO.v = v; ROUBLER_EMP_MEMO.t = Date.now(); return v;
+  const v = await roublerGraphQL(env, { operationName: 'Emp', query: 'query Emp { employees { id fullName payBasis payType payRate payLevel { id name } position { name } person { dateOfBirth } } }' }, {}, token);
+  ROUBLER_EMP_MEMO.v = v; ROUBLER_EMP_MEMO.t = Date.now(); await recordRateChanges(env, v); return v;
 }
 // Square categories at the cafe that count as kitchen food sales (what the kitchen makes). Change this list if the cafe's categories change.
 const KITCHEN_FOOD_RE = /kitchen|kids?\s*food|^food$|breakfast|lunch|dinner|all\s*day|special|^sides?$|focaccia|smoothie\s*bowl|open\s*food/i;
 async function rosterForecast(env, venue, days) {
   const today = toBrisbane(new Date()).dateStr, from = addDaysStr(today, 1), to = addDaysStr(today, days);
-  return cached(env, 'rfc4:' + venue + ':' + from + ':' + days, 300, async () => {
+  return cached(env, 'rfc8:' + venue + ':' + from + ':' + days, 300, async () => {
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -1022,10 +1058,12 @@ async function rosterForecast(env, venue, days) {
     const mainPos = {}, info = {};
     ((empRes && empRes.data && empRes.data.employees) || []).forEach((e) => {
       mainPos[e.id] = e.position && e.position.name;
-      info[e.id] = { salaried: e.payType === 2, dob: e.person && e.person.dateOfBirth ? String(e.person.dateOfBirth).slice(0, 10) : null };
+      info[e.id] = { setup: PERSON_RATES[nameKey(e.fullName)] || null, salaried: e.payType === 2, payRate: e.payRate, dob: e.person && e.person.dateOfBirth ? String(e.person.dateOfBirth).slice(0, 10) : null };
     });
     const under18 = (id, dateStr) => {
-      const d = info[id] && info[id].dob; if (!d) return false;
+      const su = info[id] && info[id].setup;
+      if (su && su.under18 && !su.dob) return true;   // marked under 18 by hand
+      const d = (su && su.dob) || (info[id] && info[id].dob); if (!d) return false;
       const [y, m, dd] = d.split('-').map(Number), [Y, M, D] = dateStr.split('-').map(Number);
       return (Y - y - ((M < m || (M === m && D < dd)) ? 1 : 0)) < 18;
     };
@@ -1043,12 +1081,12 @@ async function rosterForecast(env, venue, days) {
     });
     // A usual cost per hour for shifts Roubler hasn't costed (their own costed shifts first, then everyone's average).
     const own = {}; let allC = 0, allH = 0;
-    shifts.forEach(({ x }) => { if (x.cost != null && !isTrialRow(x) && personRateOf(x) == null) { const o = own[x.employee.id] || (own[x.employee.id] = { c: 0, h: 0 }); o.c += x.cost / 100; o.h += x.hours; allC += x.cost / 100; allH += x.hours; } });
+    shifts.forEach(({ x }) => { if (x.cost != null && !isTrialRow(x) && personRateOf(x, info) == null) { const o = own[x.employee.id] || (own[x.employee.id] = { c: 0, h: 0 }); o.c += x.cost / 100; o.h += x.hours; allC += x.cost / 100; allH += x.hours; } });
     const avgRate = allH ? allC / allH : 0;
     const weekHrs = {}; shifts.forEach(({ x, day }) => { const k = x.employee.id + '|' + weekOf(day); weekHrs[k] = (weekHrs[k] || 0) + x.hours; });
     const byDay = {};
     shifts.forEach(({ x, day, cls }) => {
-      const id = x.employee.id, trial = isTrialRow(x), setRate = personRateOf(x), pr = personOf(x);
+      const id = x.employee.id, trial = isTrialRow(x), setRate = personRateOf(x, info, day), pr = personOf(x);
       let base = x.cost != null ? x.cost / 100 : null, est = false;
       if (trial) base = x.hours * TRIAL_RATE;
       else if (setRate != null) base = x.hours * setRate;
@@ -2019,6 +2057,35 @@ export default {
         const fmt = (x, extra) => ({ when: bt(x.startTime) + ' to ' + bt(x.endTime).slice(11), location: x.location && x.location.name, position: x.position && x.position.name, ...extra });
         return json({ rostered: mine(sh && sh.data && sh.data.shifts).map((x) => fmt(x, { published: x.published })).sort((a, b) => a.when.localeCompare(b.when)),
                       timesheets: mine(ts && ts.data && ts.data.timesheets).map((x) => fmt(x)).sort((a, b) => a.when.localeCompare(b.when)) });
+      } catch (e) { return json({ error: String(e && e.message || e) }); }
+    }
+    // Read-only: what Roubler holds for a person's pay (pay type, pay rate, pay level) and what it has costed their recent hours at.
+    // For one person at a time: ?name=lexi
+    if (path === '/api/roubler-rate-check') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      const q = String(url.searchParams.get('name') || '').toLowerCase().trim();
+      if (!q) return json({ error: 'add ?name=lexi to the address' }, 400);
+      try {
+        const token = await roublerRefresh(env), today = toBrisbane(new Date()).dateStr;
+        const emp = await roublerGraphQL(env, { operationName: 'Ep', query: 'query Ep { employees { id fullName payBasis payType payRate payHoursPerWeek payLevel { name } } }' }, {}, token);
+        const hits = ((emp && emp.data && emp.data.employees) || []).filter((e) => String(e.fullName || '').toLowerCase().includes(q));
+        const ts = await roublerGraphQL(env, { operationName: 'Et', query: 'query Et($s: DateTime!, $e: DateTime!) { timesheets(startTime: $s, endTime: $e, includePending: true) { startTime hours cost status employee { id } } }' }, { s: addDaysStr(today, -21) + 'T00:00:00+10:00', e: today + 'T23:59:59+10:00' }, token);
+        return json({ matches: hits.map((e) => {
+          const mine = ((ts && ts.data && ts.data.timesheets) || []).filter((t) => t.employee && t.employee.id === e.id && t.hours > 0);
+          return { name: String(e.fullName || '').replace(/\s+/g, ' ').trim(), payType: e.payType, payBasis: e.payBasis, payRate: e.payRate, payHoursPerWeek: e.payHoursPerWeek, payLevel: e.payLevel && e.payLevel.name,
+            lastThreeWeeksTimesheets: mine.slice(-8).map((t) => ({ day: toBrisbane(new Date(t.startTime)).dateStr, hours: Math.round(t.hours * 100) / 100, costPerHour: t.cost != null ? Math.round(t.cost / 100 / t.hours * 100) / 100 : null, status: t.status })) };
+        }) });
+      } catch (e) { return json({ error: String(e && e.message || e) }); }
+    }
+    // Read-only: which pay-related fields does Roubler offer on an employee (to see if it keeps a rate history)?
+    if (path === '/api/roubler-employee-fields') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      try {
+        const token = await roublerRefresh(env);
+        const typeStr = (t) => !t ? '?' : t.kind === 'NON_NULL' ? typeStr(t.ofType) + '!' : t.kind === 'LIST' ? '[' + typeStr(t.ofType) + ']' : t.name;
+        const d = await roublerGraphQL(env, { operationName: 'Ef', query: 'query Ef { __type(name: "Employee") { fields { name type { name kind ofType { name kind ofType { name kind } } } } } }' }, {}, token);
+        const fields = ((d && d.data && d.data.__type && d.data.__type.fields) || []).map((f) => f.name + ': ' + typeStr(f.type));
+        return json({ payRelated: fields.filter((f) => /pay|rate|hist|effect|version|wage|salar|award|level|commenc/i.test(f)), allFieldCount: fields.length });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
     }
     if (path === '/api/roster-forecast') {
