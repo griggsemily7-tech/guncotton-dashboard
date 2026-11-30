@@ -28,3 +28,8 @@ class_name = "RoublerAuth"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RoublerAuth"]
+
+# Weekly report email: every Monday at 6:00am Brisbane time (that is Sunday 8:00pm UTC).
+# It needs the email settings (RESEND_API_KEY, REPORT_EMAIL_TO) to be saved in Cloudflare; see the dashboard's Report tab.
+[triggers]
+crons = ["0 20 * * 0"]
