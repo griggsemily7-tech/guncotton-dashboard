@@ -135,6 +135,7 @@
 <div class="tabs">
   <div class="tab active" data-tab="dashboard">Dashboard</div>
   <div class="tab" data-tab="roster">Roster</div>
+  <div class="tab" data-tab="report">Weekly report</div>
   <div class="tab" data-tab="connections">Connections</div>
   <div class="tab" data-tab="check">Check your numbers</div>
   <div class="tab" data-tab="settings">Settings</div>
@@ -182,6 +183,16 @@
   </div>
 </div>
 
+<div id="view-report" style="display:none">
+  <div class="sub" style="margin:4px 0 12px">A weekly summary of everything on the dashboard for both venues, then a page for each day with an hour-by-hour chart. It is emailed to you automatically every Monday morning for the week just finished.</div>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px">
+    <label style="color:var(--muted)">Week starting <select id="reportWeek" style="margin-left:6px"></select></label>
+    <button id="reportView" class="btn">View report</button>
+    <button id="reportEmail" class="btn">Email it to me now</button>
+  </div>
+  <div id="reportMsg" style="min-height:20px;margin-bottom:10px"></div>
+  <div id="reportStatus" style="color:var(--muted);font-size:13px;line-height:1.7"></div>
+</div>
 <div id="view-roster" style="display:none">
   <div class="sub" style="margin:4px 0 10px">Upcoming days: what the roster would cost if everyone works their rostered hours, against the usual sales for that weekday (average of its last 4 weeks). Wages include super and holiday &amp; sick pay. Tap a day to see who's on.</div>
   <div id="rosterBody"><div style="color:var(--muted)">Loading…</div></div>
@@ -672,6 +683,36 @@ async function loadRoster(){
   html += '<div class="whonote" style="margin-top:10px">Usual sales = average of the same weekday over its last 4 weeks (incl. GST). '+(cafe ? 'Kitchen food sales come from the cafe\'s Square categories (Kitchen Food, Kids Food and similar), so the front and kitchen percentages use only the days since the cafe moved to Square on 17 Nov. ' : '')+'Shifts marked <em style="color:var(--warn);font-style:normal">draft</em> aren\'t published yet. Public holidays and special events aren\'t allowed for.'+(data.pending ? ' Still loading some sales history – refresh in a moment.' : '')+'</div>';
   el.innerHTML = html;
   el.querySelectorAll('.rrow').forEach(r=>{ r.onclick = ()=>{ const b = document.getElementById('rwho-'+r.dataset.i); b.style.display = b.style.display==='block' ? 'none' : 'block'; }; });
+}
+
+// Weekly report tab: pick a week, view it, email it now, and see whether the email is set up.
+async function loadReportTab(){
+  const sel = document.getElementById('reportWeek'), st = document.getElementById('reportStatus'), msg = document.getElementById('reportMsg');
+  let status = null;
+  try { status = await fetch('/api/report-status', {cache:'no-store'}).then(r=>r.json()); } catch(e){}
+  if(!sel.options.length){
+    const last = (status && status.defaultWeek) || null;
+    if(last){ for(let i=0;i<10;i++){ const d = new Date(last+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()-7*i); const v = d.toISOString().slice(0,10);
+      sel.add(new Option(d.toLocaleDateString('en-AU',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})+(i===0?' (last week)':''), v)); } }
+  }
+  document.getElementById('reportView').onclick = ()=> window.open('/report?week='+sel.value, '_blank');
+  document.getElementById('reportEmail').onclick = async ()=>{
+    msg.style.color = 'var(--muted)'; msg.textContent = 'Building the report and sending it… this can take a minute.';
+    try{
+      const r = await fetch('/api/send-weekly-report?week='+sel.value, {method:'POST'}).then(x=>x.json());
+      if(r.ok){ msg.style.color = 'var(--good)'; msg.textContent = 'Sent to '+r.to.join(', ')+'. Check your inbox (and junk folder).'+(r.pdfNote ? ' ('+r.pdfNote+')' : ''); }
+      else { msg.style.color = 'var(--bad)'; msg.textContent = r.error || 'It did not send.'; }
+    }catch(e){ msg.style.color = 'var(--bad)'; msg.textContent = 'It did not send.'; }
+    loadReportTab();
+  };
+  if(status){
+    const yes = (b, t)=> '<span style="color:'+(b?'var(--good)':'var(--warn)')+'">'+(b?'✓':'•')+'</span> '+t;
+    const last = status.lastSend ? (status.lastSend.ok ? 'Last sent '+new Date(status.lastSend.at).toLocaleString('en-AU',{timeZone:'Australia/Brisbane',weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})+(status.lastSend.manual?' (sent by hand)':'') : '<span style="color:var(--bad)">Last attempt failed: '+escHtml(status.lastSend.error||'')+'</span>') : 'Nothing has been sent yet';
+    st.innerHTML = yes(status.emailKeySet, 'Email service key '+(status.emailKeySet?'saved':'not saved yet (RESEND_API_KEY)'))+'<br>'+
+      yes(status.recipients.length>0, status.recipients.length ? 'Goes to '+escHtml(status.recipients.join(', ')) : 'No recipients yet (REPORT_EMAIL_TO)')+'<br>'+
+      yes(status.pdfSetUp, status.pdfSetUp ? 'A PDF is attached as well' : 'Only an HTML file is attached (no PDF set up)')+'<br>'+
+      yes(true, 'Sent automatically '+escHtml(status.schedule))+'<br>'+last;
+  } else st.textContent = '';
 }
 
 async function loadDrill(row){
@@ -1335,10 +1376,11 @@ document.querySelectorAll('.tab').forEach(t=>{
   t.onclick = ()=>{
     document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
     t.classList.add('active');
-    ['dashboard','roster','connections','check','settings'].forEach(v=>{
+    ['dashboard','roster','report','connections','check','settings'].forEach(v=>{
       document.getElementById('view-'+v).style.display = (v===t.dataset.tab)?'block':'none';
     });
     if(t.dataset.tab==='roster') loadRoster();
+    if(t.dataset.tab==='report') loadReportTab();
   };
 });
 
