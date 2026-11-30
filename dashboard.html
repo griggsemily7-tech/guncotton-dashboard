@@ -65,6 +65,13 @@
   .dnote{color:var(--muted);font-size:13px;padding:6px 0}
   .dhead{color:var(--muted);font-size:12px;padding:4px 0 6px}
   .crow{cursor:pointer}
+  .hchart{display:flex;align-items:flex-end;gap:5px;height:150px;margin:8px 0 2px;padding:0 4px}
+  .hbar{flex:1;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center}
+  .hfill{width:100%;max-width:46px;background:rgba(59,130,246,.55);border-radius:3px 3px 0 0;min-height:1px}
+  .hfill.peak{background:var(--accent)}
+  .hval{font-size:10px;color:var(--muted);white-space:nowrap;height:14px;line-height:14px;margin-bottom:2px}
+  .hlab{font-size:11px;color:var(--muted);margin-top:4px}
+  @media(max-width:600px){.hchart{gap:3px;height:120px}.hval{font-size:9px}}
   .rhead,.rrow{display:grid;grid-template-columns:minmax(0,1fr) 54px 76px 92px 64px;column-gap:10px;align-items:baseline;font-variant-numeric:tabular-nums}
   .rhead{padding:2px 8px;color:var(--muted);font-size:11px;letter-spacing:.04em;text-transform:uppercase}
   .rrow{padding:9px 8px;border-bottom:1px solid rgba(255,255,255,.06);font-size:15px;cursor:pointer;border-radius:6px}
@@ -567,8 +574,16 @@ async function hourlyTableHtml(date){
     const colour = (cum!=null && !isNaN(target)) ? (cum > target ? 'var(--warn)' : 'var(--good)') : 'inherit';
     rows += '<div class="hscope" data-whoscope="1"><div class="hrow'+(((h-keys[0])%2)?' alt':'')+'"><span>'+h+':00–'+(h+1)+':00</span><span>'+(s? m(s) : '–')+'</span><span>'+(w? m(w) : '–')+'</span><span>'+pct(w,s)+'</span><span>'+(staff[h] ? staff[h] : '–')+'</span><span style="color:'+colour+'">'+(cum!=null? cum.toFixed(0)+'%' : '–')+'</span></div></div>';
   }
+  // Revenue per hour as a bar chart (sales incl. GST); the busiest hour is highlighted.
+  const hrsAll = []; for(let h = keys[0]; h <= keys[keys.length-1]; h++) hrsAll.push(h);
+  const maxS = Math.max(1, ...hrsAll.map(h=>sales[h]||0)), peak = hrsAll.reduce((b,h)=> (sales[h]||0) > (sales[b]||0) ? h : b, hrsAll[0]);
+  const lab = (h)=> (h%12||12)+(h<12?'a':'p'), showVals = hrsAll.length <= 11;
+  const chart = '<div class="hchart" role="img" aria-label="Revenue per hour">'+hrsAll.map(h=>{
+    const v = sales[h]||0, pctH = v/maxS*100;
+    return '<div class="hbar" title="'+h+':00–'+(h+1)+':00 · '+m(v)+'"><span class="hval">'+((showVals || h===peak) && v ? m(v) : '')+'</span><div class="hfill'+(h===peak && v ? ' peak' : '')+'" style="height:'+pctH.toFixed(1)+'%"></div><span class="hlab">'+lab(h)+'</span></div>';
+  }).join('')+'</div>';
   rows += '<div class="hrow htotal"><span>Day</span><span>'+m(cs)+'</span><span>'+m(cw)+'</span><span>'+pct(cw,cs)+'</span><span></span><span></span></div>';
-  return '<div style="margin:6px 0 10px"><div class="dhead">By hour'+(wv ? '' : ' · wages unavailable')+'</div>'+
+  return '<div style="margin:6px 0 10px"><div class="dhead">Revenue per hour'+(wv ? '' : ' · wages unavailable')+'</div>'+chart+'<div class="dhead" style="margin-top:10px">By hour</div>'+
     '<div class="hhead"><span>Hour</span><span>Sales</span><span>Wages</span><span>Wage %</span><span>Staff</span><span>Day so far</span></div>'+rows+'</div>';
 }
 
