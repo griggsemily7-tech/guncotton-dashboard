@@ -1,10 +1,34 @@
-{
-  // ...
-  "vars": {
-    "PUBLIC_URL": "https://guncotton-dashboard.griggsemily7.workers.dev",
-    "REPORT_EMAIL_TO": "griggsemily7@gmail.com, info@guncottoncoffee.com.au",
-    "ROUBLER_GRAPHQL_URL": "https://app.roubler.com.au/graphql",
-    "ROUBLER_TOKEN_URL": "https://oidc.roubler.com/oauth2/token"
-  },
-  // ...
-}
+name = "guncotton-dashboard"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+
+rules = [
+  { type = "Text", globs = ["**/*.html"], fallthrough = true }
+]
+
+[[kv_namespaces]]
+binding = "TOKENS"
+# id is intentionally omitted so the first Cloudflare deploy auto-provisions
+# the namespace. After the first successful deploy, read the namespace id
+# from the Cloudflare dashboard (Storage & Databases -> KV) and paste it here
+# as: id = "xxxxxxxx", then push again, so future deploys reuse the same
+# namespace instead of creating a new one.
+
+# Roubler production addresses (from Roubler's PROD access document, Oct 2026).
+# Kept here so every GitHub deploy keeps them; the login details stay as Cloudflare secrets.
+[vars]
+ROUBLER_TOKEN_URL = "https://oidc.roubler.com/oauth2/token"
+ROUBLER_GRAPHQL_URL = "https://app.roubler.com.au/graphql"
+
+# Weekly report email settings (plain text, not secret). The email sender's address and secret phrase stay as Cloudflare secrets.
+PUBLIC_URL = "https://guncotton-dashboard.griggsemily7.workers.dev"
+REPORT_EMAIL_TO = "griggsemily7@gmail.com, info@guncottoncoffee.com.au"
+
+# Holds the Roubler login so only one thing can ever renew it at a time (Roubler's refresh tokens are single-use).
+[[durable_objects.bindings]]
+name = "ROUBLER_AUTH"
+class_name = "RoublerAuth"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoublerAuth"]
