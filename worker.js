@@ -1829,8 +1829,8 @@ async function buildWeekReport(env, weekStart) {
       if (hrs.length) for (let h = hrs[0]; h <= hrs[hrs.length - 1]; h++) hourly.push({ hour: h, sales: (hmap[h] && hmap[h].sales) || 0, count: (hmap[h] && hmap[h].count) || 0, wages: (hmap[h] && hmap[h].wages) || 0, people: (hmap[h] && hmap[h].people) || 0 });
       const kitchenSales = bd ? (bd.categories || []).reduce((a, c) => a + (KITCHEN_FOOD_RE.test(c.name) ? (c.gross || 0) : 0), 0) : null;
       days.push({ date: d, weekday: new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', timeZone: 'UTC' }), sales, count: sBy[d] ? sBy[d].count : 0, prevSales: pSales,
-        wages: (dw && dw.wages) || 0, hours: (dw && dw.hours) || 0, foh: (dw && dw.sections && dw.sections.foh && dw.sections.foh.wages) || 0, kitchenWages: (dw && dw.sections && dw.sections.kitchen && dw.sections.kitchen.wages) || 0,
-        kitchenSales, hourly, people: (dw && dw.people) || [], categories: bd ? bd.categories : null, discounts: bd ? bd.discounts : null, noItems: !bd });
+        wages: (dw && dw.wages) || 0, hours: (dw && dw.hours) || 0, foh: (dw && dw.sections && dw.sections.foh && dw.sections.foh.wages) || 0, fohHours: (dw && dw.sections && dw.sections.foh && dw.sections.foh.hours) || 0, kitchenHours: (dw && dw.sections && dw.sections.kitchen && dw.sections.kitchen.hours) || 0, kitchenWages: (dw && dw.sections && dw.sections.kitchen && dw.sections.kitchen.wages) || 0,
+        kitchenSales, hourly, people: ((dw && dw.people) || []).map((p) => ({ section: p.section, hours: p.hours, cost: p.cost })), categories: bd ? bd.categories : null, discounts: bd ? bd.discounts : null, noItems: !bd });
     }
     // Week totals from the days.
     const sum = (f) => days.reduce((a, d) => a + (f(d) || 0), 0), catMap = {}, discMap = {};
@@ -1845,7 +1845,8 @@ async function buildWeekReport(env, weekStart) {
       prevWagePct: pwv && pIncl ? pwv.wages / pIncl : null,
       cogs: cur.accounting && cur.accounting.cogs != null ? cur.accounting.cogs : null, cogsPct: cur.accounting && cur.accounting.cogs != null && revenueEx ? cur.accounting.cogs / revenueEx : null,
       fohPct: venue === 'guncotton' && (ksales - ks) > 0 ? kd.reduce((a, d) => a + d.foh, 0) / (ksales - ks) : null, kitchenPct: venue === 'guncotton' && ks > 0 ? kd.reduce((a, d) => a + d.kitchenWages, 0) / ks : null, kitchenSales: venue === 'guncotton' ? ks : null,
-      fohWages: wv && wv.sections ? wv.sections.foh.wages : null, kitchenWages: wv && wv.sections ? wv.sections.kitchen.wages : null };
+      fohWages: wv && wv.sections ? wv.sections.foh.wages : null, kitchenWages: wv && wv.sections ? wv.sections.kitchen.wages : null,
+      fohHours: wv && wv.sections ? wv.sections.foh.hours : null, kitchenHours: wv && wv.sections ? wv.sections.kitchen.hours : null };
     // Doughgirlz sales goals for the week.
     let goals = null;
     if (venue === 'doughgirlz') {
@@ -1863,13 +1864,13 @@ async function buildWeekReport(env, weekStart) {
     }
     // Things worth a look.
     const flags = [];
-    ((wv && wv.people) || []).forEach((p) => {
-      if (p.noClock) flags.push(p.name + ': ' + p.noClock + ' rostered shift' + (p.noClock > 1 ? 's' : '') + ' counted with no timesheet (check they actually worked, or remove from the roster)');
-      if (p.longShift) flags.push(p.name + ': ' + p.longShift + ' timesheet' + (p.longShift > 1 ? 's' : '') + ' over 12 hours (probably forgot to clock out)');
-      if (p.estimated) flags.push(p.name + ': some shifts have an estimated cost (Roubler hasn\'t costed them)');
-    });
+    { const pl = (wv && wv.people) || [], n1 = pl.filter((p) => p.noClock).length, n2 = pl.filter((p) => p.longShift).length, n3 = pl.filter((p) => p.estimated).length;
+      if (n1) flags.push(n1 + (n1 > 1 ? ' people have' : ' person has') + ' rostered shifts counted with no timesheet (check they worked, or take them off the roster)');
+      if (n2) flags.push(n2 + (n2 > 1 ? ' people have' : ' person has') + ' a timesheet over 12 hours (probably forgot to clock out)');
+      if (n3) flags.push(n3 + (n3 > 1 ? ' people have' : ' person has') + ' shifts with an estimated cost (Roubler hasn\'t costed them)');
+    }
     out.venues.push({ key: venue, label, week, days, categories: Object.values(catMap).sort((a, b) => b.gross - a.gross), discounts: Object.values(discMap).sort((a, b) => b.amount - a.amount),
-      goals, staff: ((wv && wv.people) || []).slice(), flags, xeroOk: !!(cur.accounting && !cur.accounting.xeroFailed) });
+      goals, staff: [], flags, xeroOk: !!(cur.accounting && !cur.accounting.xeroFailed) });
   }
   return out;
 }
@@ -1908,6 +1909,22 @@ function rKpis(items) {
     '<div style="font-size:22px;font-weight:bold;color:' + (k.color || R.ink) + ';padding-top:2px">' + k.value + '</div><div style="font-size:12px;color:' + R.muted + ';padding-top:2px;min-height:15px">' + (k.sub || '') + '</div></td>').join('') + '</tr></table>';
 }
 
+// The report shows four groups only: kitchen food, hot beverages, cold drinks (every cold-drink category counted as one) and retail coffee.
+function reportGroupOf(name) {
+  const n = String(name);
+  if (/sweets?\s*\(/i.test(n)) return null;   // cabinet sweets sold at the drinks screens
+  if (/retail\s*coffee|coffee\s*beans?/i.test(n)) return 'retail';
+  if (/cold|bottled|juice|shake|smoothie(?!\s*bowl)|signature|iced|soft\s*drink|sparkling/i.test(n)) return 'cold';
+  if (/hot\s*(coffee|drinks?)|^coffee$|\btea|chai|hot\s*choc|beverage/i.test(n)) return 'hot';
+  if (KITCHEN_FOOD_RE.test(n) || /cookie|donut|toastie|bakery/i.test(n)) return 'food';
+  return null;
+}
+function rGroupCats(cats, venueKey) {
+  const o = { food: { name: venueKey === 'guncotton' ? 'Kitchen food' : 'Food', qty: 0, gross: 0, items: [] }, hot: { name: 'Hot beverages', qty: 0, gross: 0, items: [] }, cold: { name: 'Cold drinks', qty: 0, gross: 0, items: [] }, retail: { name: 'Retail coffee', qty: 0, gross: 0, items: [] } };
+  (cats || []).forEach((c) => { const g = reportGroupOf(c.name); if (!g) return; o[g].qty += c.qty || 0; o[g].gross += c.gross || 0; (c.items || []).forEach((i) => o[g].items.push({ ...i, cat: o[g].name })); });
+  return ['food', 'hot', 'cold', 'retail'].map((k) => o[k]);
+}
+const rGroupRows = (gc) => { const maxC = Math.max(1, ...gc.map((g) => g.gross)); return rTable('<tr>' + rTh('Group', 'left') + rTh('Sold') + rTh('Sales') + rTh('', 'left') + '</tr>' + gc.map((c) => '<tr>' + rTd(rEsc(c.name), 'left') + rTd(Math.round(c.qty)) + rTd(rMoney(c.gross)) + '<td class="td" width="34%">' + rHBar(c.gross, maxC) + '</td></tr>').join('')); };
 function rVenueSummary(v, t, pageBreak) {
   const w = v.week, cafe = v.key === 'guncotton';
   let h = '<div style="' + (pageBreak ? 'page-break-before:always;' : '') + 'font-family:Arial,Helvetica,sans-serif">';
@@ -1919,17 +1936,18 @@ function rVenueSummary(v, t, pageBreak) {
     { label: 'Wage %', value: rPct(w.wagePct), color: rWageCol(w.wagePct, t), sub: (w.prevWagePct != null ? 'last week ' + rPct(w.prevWagePct) : '') + ' · target ' + t + '%' }
   ]);
   h += rKpis([
-    { label: 'Wages (incl. super & leave)', value: rMoney(w.wages), sub: w.hours != null ? Math.round(w.hours) + ' hours' : '' },
+    { label: 'Wages (incl. super & leave)', value: rMoney(w.wages), sub: cafe && w.fohHours != null ? 'Front of house ' + Math.round(w.fohHours) + ' hrs · Kitchen ' + Math.round(w.kitchenHours) + ' hrs' : (w.hours != null ? Math.round(w.hours) + ' hours' : '') },
     { label: 'Cost of goods %', value: rPct(w.cogsPct), sub: v.xeroOk ? '' : 'Xero not available' },
     cafe ? { label: 'Front of house %', value: rPct(w.fohPct), sub: 'vs sales without kitchen food' } : { label: 'Sales goals', value: v.goals && v.goals.goal ? Math.round(v.goals.total / v.goals.goal * 100) + '%' : '–', sub: 'of the weekly goal' },
     cafe ? { label: 'Kitchen %', value: rPct(w.kitchenPct), sub: 'vs kitchen food sales ' + rMoney(w.kitchenSales) } : { label: 'Discounts given', value: rMoney(v.discounts.reduce((a, d) => a + d.amount, 0)), sub: '' }
   ]);
   // Sales by day
   h += rH2('Sales by day') + rVBars(v.days.map((d) => ({ label: rDate(d.date, { weekday: 'short' }), value: d.sales, display: d.sales ? rMoney(d.sales) : '' })), 140);
-  h += '<div style="height:10px"></div>' + rTable('<tr>' + rTh('Day', 'left') + rTh('Sales') + rTh('Txns') + rTh('Wages') + rTh('Wage %') + (cafe ? rTh('Front') + rTh('Kitchen') : '') + rTh('vs last wk') + '</tr>' +
+  h += '<div style="height:10px"></div>' + rTable('<tr>' + rTh('Day', 'left') + rTh('Sales') + rTh('Txns') + rTh('Wages') + rTh('Wage %') + (cafe ? rTh('Front') + rTh('Kitchen') + rTh('Hrs front') + rTh('Hrs kitchen') : '') + rTh('vs last wk') + '</tr>' +
     v.days.map((d) => { const wp = d.sales ? d.wages / d.sales : null, kd = d.kitchenSales != null && d.kitchenSales > 0;
       return '<tr>' + rTd(rDate(d.date), 'left') + rTd(rMoney(d.sales)) + rTd(d.count) + rTd(rMoney(d.wages)) + rTd(rPct(wp), 'right', 'font-weight:bold;color:' + rWageCol(wp, t)) +
-        (cafe ? rTd(d.sales - (d.kitchenSales || 0) > 0 && kd ? rPct(d.foh / (d.sales - d.kitchenSales)) : '–') + rTd(kd ? rPct(d.kitchenWages / d.kitchenSales) : '–') : '') + rTd(d.prevSales ? rDelta(d.sales, d.prevSales) : '–') + '</tr>'; }).join('') + '</table>');
+        (cafe ? rTd(d.sales - (d.kitchenSales || 0) > 0 && kd ? rPct(d.foh / (d.sales - d.kitchenSales)) : '–') + rTd(kd ? rPct(d.kitchenWages / d.kitchenSales) : '–') + rTd(Math.round(d.fohHours * 10) / 10) + rTd(Math.round(d.kitchenHours * 10) / 10) : '') + rTd(d.prevSales ? rDelta(d.sales, d.prevSales) : '–') + '</tr>'; }).join('') +
+    (cafe ? '<tr>' + rTd('<b>Week</b>', 'left') + rTd('<b>' + rMoney(v.days.reduce((a, d) => a + d.sales, 0)) + '</b>') + rTd('<b>' + v.days.reduce((a, d) => a + d.count, 0) + '</b>') + rTd('<b>' + rMoney(w.wages) + '</b>') + rTd('<b>' + rPct(w.wagePct) + '</b>') + rTd('') + rTd('') + rTd('<b>' + (w.fohHours != null ? Math.round(w.fohHours * 10) / 10 : '–') + '</b>') + rTd('<b>' + (w.kitchenHours != null ? Math.round(w.kitchenHours * 10) / 10 : '–') + '</b>') + rTd('') + '</tr>' : '') + '</table>');
   // Wage % by day bars
   const maxW = Math.max(0.0001, ...v.days.map((d) => (d.sales ? d.wages / d.sales : 0)));
   h += rH2('Wage % by day') + rVBars(v.days.map((d) => { const wp = d.sales ? d.wages / d.sales : 0; return { label: rDate(d.date, { weekday: 'short' }), value: wp, display: d.sales ? rPct(wp, 0) : '', color: rWageCol(wp, t) === R.warn ? R.warn : R.good }; }), 110);
@@ -1939,10 +1957,8 @@ function rVenueSummary(v, t, pageBreak) {
       (g.donut.goalUnits || g.donut.units ? (() => { const r = g.donut.goalUnits ? g.donut.units / g.donut.goalUnits : null; return '<tr>' + rTd('Donuts', 'left') + rTd(Math.round(g.donut.units)) + rTd(rMoney(g.donut.gross)) + rTd(rMoney(g.donut.goalGross)) + rTd(r == null ? '–' : Math.round(r * 100) + '%', 'right', 'font-weight:bold;color:' + (r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad)) + '<td class="td">' + rHBar(g.donut.units, g.donut.goalUnits, r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad) + '</td></tr>'; })() : '') +
       '<tr>' + rTd('<b>Total gross sales</b>', 'left') + rTd('') + rTd('<b>' + rMoney(g.total) + '</b>') + rTd('<b>' + rMoney(g.goal) + '</b>') + rTd('<b>' + (g.goal ? Math.round(g.total / g.goal * 100) + '%' : '–') + '</b>') + '<td></td></tr></table>');
   }
-  if (v.categories.length) { const maxC = v.categories[0].gross || 1;
-    h += rH2('What sold (week)') + rTable('<tr>' + rTh('Category', 'left') + rTh('Sold') + rTh('Sales') + rTh('', 'left') + '</tr>' + v.categories.slice(0, 14).map((c) => '<tr>' + rTd(rEsc(c.name), 'left') + rTd(Math.round(c.qty)) + rTd(rMoney(c.gross)) + '<td class="td" width="34%">' + rHBar(c.gross, maxC) + '</td></tr>').join('') + '</table>'); }
+  { const gc = rGroupCats(v.categories, v.key); if (gc.some((g) => g.gross > 0)) h += rH2('What sold (week)') + rGroupRows(gc); }
   if (v.discounts.length) h += rH2('Discounts given') + rTable('<tr>' + rTh('Discount', 'left') + rTh('Times') + rTh('Amount') + '</tr>' + v.discounts.map((d) => '<tr>' + rTd(rEsc(d.name), 'left') + rTd(d.count) + rTd(rMoney(d.amount)) + '</tr>').join('') + '</table>');
-  if (v.staff.length) h += rH2('Staff costs (week)') + rTable('<tr>' + rTh('Name', 'left') + rTh('Hours') + rTh('Per hour') + rTh('Total cost') + '</tr>' + v.staff.slice().sort((a, b) => b.cost - a.cost).map((p) => '<tr>' + rTd(rEsc(p.name) + (p.trial ? ' <span style="color:#6366f1;font-size:11px">trial</span>' : ''), 'left') + rTd((Math.round(p.hours * 10) / 10)) + rTd('$' + p.perHour.toFixed(2)) + rTd(rMoney(p.cost)) + '</tr>').join('') + '</table>');
   if (v.flags.length) h += rH2('Worth a look') + '<div style="font-size:13px;color:' + R.ink + ';line-height:1.6;font-family:Arial,Helvetica,sans-serif">' + v.flags.map((f) => '• ' + rEsc(f)).join('<br>') + '</div>';
   return h + '</div>';
 }
@@ -1951,7 +1967,7 @@ function rDayPage(v, d, t) {
   let h = '<div class="daypage" style="page-break-before:always;font-family:Arial,Helvetica,sans-serif">';
   h += '<div style="background:' + R.navy + ';color:#fff;padding:12px 16px;border-radius:8px;font-size:18px;font-weight:bold;margin-top:18px">' + rEsc(v.label) + ' <span style="font-weight:normal;font-size:14px;color:#9aa5b1">· ' + rDate(d.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + '</span></div>';
   h += rKpis([{ label: 'Sales (incl. GST)', value: rMoney(d.sales), sub: d.prevSales ? rDelta(d.sales, d.prevSales) + ' vs last ' + d.weekday : '' }, { label: 'Transactions', value: tx, sub: tx ? 'avg $' + (d.sales / tx).toFixed(2) : '' },
-    { label: 'Wage %', value: rPct(wp), color: rWageCol(wp, t), sub: rMoney(d.wages) + ' wages · ' + Math.round(d.hours * 10) / 10 + ' hrs' }, cafe ? { label: 'Front / kitchen %', value: (d.kitchenSales > 0 && d.sales - d.kitchenSales > 0 ? rPct(d.foh / (d.sales - d.kitchenSales), 0) : '–') + ' / ' + (d.kitchenSales > 0 ? rPct(d.kitchenWages / d.kitchenSales, 0) : '–'), sub: 'kitchen food ' + (d.kitchenSales != null ? rMoney(d.kitchenSales) : 'n/a') } : { label: 'Staff', value: d.people.length, sub: 'people worked' }]);
+    { label: 'Wage %', value: rPct(wp), color: rWageCol(wp, t), sub: rMoney(d.wages) + ' wages · ' + (cafe ? 'front ' + Math.round(d.fohHours * 10) / 10 + 'h · kitchen ' + Math.round(d.kitchenHours * 10) / 10 + 'h' : Math.round(d.hours * 10) / 10 + ' hrs') }, cafe ? { label: 'Front / kitchen %', value: (d.kitchenSales > 0 && d.sales - d.kitchenSales > 0 ? rPct(d.foh / (d.sales - d.kitchenSales), 0) : '–') + ' / ' + (d.kitchenSales > 0 ? rPct(d.kitchenWages / d.kitchenSales, 0) : '–'), sub: 'kitchen food ' + (d.kitchenSales != null ? rMoney(d.kitchenSales) : 'n/a') } : { label: 'Staff', value: d.people.length, sub: 'people worked' }]);
   if (d.hourly.length) {
     const peak = d.hourly.reduce((b, x) => (x.sales > b.sales ? x : b), d.hourly[0]);
     h += rH2('Revenue per hour') + rVBars(d.hourly.map((x) => ({ label: (x.hour % 12 || 12) + (x.hour < 12 ? 'a' : 'p'), value: x.sales, display: x.sales && (d.hourly.length <= 12 || x === peak) ? rMoney(x.sales) : '', color: x === peak && x.sales ? R.blue : '#93b4f5' })), 140);
@@ -1960,14 +1976,12 @@ function rDayPage(v, d, t) {
       return '<tr>' + rTd(x.hour + ':00–' + (x.hour + 1) + ':00', 'left') + rTd(x.sales ? rMoney(x.sales) : '–') + rTd(x.count || '–') + rTd(x.wages ? rMoney(x.wages) : '–') + rTd(x.sales && x.wages ? rPct(x.wages / x.sales, 0) : '–') + rTd(x.people || '–') + rTd(rPct(cum, 0), 'right', 'font-weight:bold;color:' + rWageCol(cum, t)) + '</tr>'; }).join('') + '</table>');
   } else h += '<div style="color:' + R.muted + ';font-size:13px;padding:14px 0">No hourly figures for this day.</div>';
   if (d.categories && d.categories.length) {
-    const maxC = d.categories.slice().sort((a, b) => b.gross - a.gross)[0].gross || 1;
-    h += rH2('What sold') + rTable('<tr>' + rTh('Category', 'left') + rTh('Sold') + rTh('Sales') + rTh('', 'left') + '</tr>' + d.categories.slice().sort((a, b) => b.gross - a.gross).slice(0, 12).map((c) => '<tr>' + rTd(rEsc(c.name), 'left') + rTd(Math.round(c.qty)) + rTd(rMoney(c.gross)) + '<td class="td" width="34%">' + rHBar(c.gross, maxC) + '</td></tr>').join('') + '</table>');
-    const items = []; d.categories.forEach((c) => (c.items || []).forEach((i) => items.push({ ...i, cat: c.name }))); items.sort((a, b) => b.qty - a.qty);
-    h += rH2('Top items') + rTable('<tr>' + rTh('Item', 'left') + rTh('Category', 'left') + rTh('Sold') + rTh('Sales') + '</tr>' + items.slice(0, 10).map((i) => '<tr>' + rTd(rEsc(i.name), 'left') + rTd('<span style="color:' + R.muted + '">' + rEsc(i.cat) + '</span>', 'left') + rTd(Math.round(i.qty)) + rTd(rMoney(i.gross)) + '</tr>').join('') + '</table>');
+    const gc = rGroupCats(d.categories, v.key);
+    h += rH2('What sold') + rGroupRows(gc);
+    const items = []; gc.forEach((g) => g.items.forEach((i) => items.push(i))); items.sort((a, b) => b.qty - a.qty);
+    if (items.length) h += rH2('Top items') + rTable('<tr>' + rTh('Item', 'left') + rTh('Group', 'left') + rTh('Sold') + rTh('Sales') + '</tr>' + items.slice(0, 10).map((i) => '<tr>' + rTd(rEsc(i.name), 'left') + rTd('<span style="color:' + R.muted + '">' + rEsc(i.cat) + '</span>', 'left') + rTd(Math.round(i.qty)) + rTd(rMoney(i.gross)) + '</tr>').join('') + '</table>');
   } else if (d.noItems) h += '<div style="color:' + R.muted + ';font-size:12px;padding-top:8px">Item detail isn\'t available for this day (the cafe used Bepoz, which didn\'t record items, before 17 Nov).</div>';
   if (d.discounts && d.discounts.length) h += rH2('Discounts given') + rTable('<tr>' + rTh('Discount', 'left') + rTh('Times') + rTh('Amount') + '</tr>' + d.discounts.map((x) => '<tr>' + rTd(rEsc(x.name), 'left') + rTd(x.count) + rTd(rMoney(x.amount)) + '</tr>').join('') + '</table>');
-  if (d.people.length) h += rH2('Who worked') + rTable('<tr>' + rTh('Name', 'left') + (cafe ? rTh('Section', 'left') : '') + rTh('Times', 'left') + rTh('Hours') + rTh('Cost') + '</tr>' + d.people.slice().sort((a, b) => String((a.times[0] || {}).in).localeCompare(String((b.times[0] || {}).in))).map((p) => '<tr>' + rTd(rEsc(p.name) + (p.forgotOut ? ' <span style="color:' + R.warn + ';font-size:11px">no clock-out</span>' : '') + (p.noClock ? ' <span style="color:' + R.warn + ';font-size:11px">no timesheet</span>' : ''), 'left') +
-    (cafe ? rTd(p.section === 'kitchen' ? 'Kitchen' : p.section === 'both' ? 'Both' : 'Front', 'left') : '') + rTd((p.times || []).map((x) => rTime(x.in) + ' – ' + (x.out ? rTime(x.out) : 'still in')).join(', '), 'left') + rTd(Math.round(p.hours * 10) / 10) + rTd(rMoney(p.cost)) + '</tr>').join('') + '</table>');
   return h + '</div>';
 }
 // A shorter version of a day's page for the email itself: the same numbers and the hour-by-hour chart, with wage % and staff under each hour.
@@ -1975,18 +1989,15 @@ function rDayCompact(v, d, t) {
   const cafe = v.key === 'guncotton', wp = d.sales ? d.wages / d.sales : null, tx = d.count;
   let h = '<div class="c" style="margin-top:26px"><div style="background:' + R.navy + ';color:#fff;padding:9px 14px;font:bold 15px Arial,Helvetica,sans-serif">' + rDate(d.date, { weekday: 'long', day: 'numeric', month: 'long' }) + '</div>';
   h += rKpis([{ label: 'Sales (incl. GST)', value: rMoney(d.sales), sub: d.prevSales ? rDelta(d.sales, d.prevSales) + ' vs last ' + d.weekday : '' }, { label: 'Transactions', value: tx, sub: tx ? 'avg $' + (d.sales / tx).toFixed(2) : '' },
-    { label: 'Wage %', value: rPct(wp), color: rWageCol(wp, t), sub: rMoney(d.wages) + ' · ' + Math.round(d.hours * 10) / 10 + ' hrs' },
+    { label: 'Wage %', value: rPct(wp), color: rWageCol(wp, t), sub: rMoney(d.wages) + ' · ' + (cafe ? 'front ' + Math.round(d.fohHours * 10) / 10 + 'h · kitchen ' + Math.round(d.kitchenHours * 10) / 10 + 'h' : Math.round(d.hours * 10) / 10 + ' hrs') },
     cafe ? { label: 'Front / kitchen', value: (d.kitchenSales > 0 && d.sales - d.kitchenSales > 0 ? rPct(d.foh / (d.sales - d.kitchenSales), 0) : '–') + ' / ' + (d.kitchenSales > 0 ? rPct(d.kitchenWages / d.kitchenSales, 0) : '–'), sub: 'kitchen food ' + (d.kitchenSales != null ? rMoney(d.kitchenSales) : 'n/a') } : { label: 'Staff', value: d.people.length, sub: 'people worked' }]);
   if (d.hourly.length) {
     const peak = d.hourly.reduce((b, x) => (x.sales > b.sales ? x : b), d.hourly[0]);
     h += '<div class="s" style="padding:6px 0 2px">Revenue per hour · under each hour: wage % and staff</div>' + rVBars(d.hourly.map((x) => ({ label: (x.hour % 12 || 12) + (x.hour < 12 ? 'a' : 'p'), value: x.sales,
       display: x.sales && (d.hourly.length <= 12 || x === peak) ? rMoney(x.sales) : '', color: x === peak && x.sales ? R.blue : '#93b4f5', sub: x.sales && x.wages ? '<span style="color:' + rWageCol(x.wages / x.sales, t) + '">' + rPct(x.wages / x.sales, 0) + '</span>' : (x.wages ? rMoney(x.wages) : ''), sub2: x.people ? x.people + ' staff' : '' })), 120);
   } else h += '<div class="s" style="padding:8px 0">No hourly figures for this day.</div>';
-  if (d.categories && d.categories.length) { const cs = d.categories.slice().sort((a, b) => b.gross - a.gross).slice(0, 5), maxC = cs[0].gross || 1;
-    h += rTable('<tr>' + rTh('What sold', 'left') + rTh('Sold') + rTh('Sales') + rTh('', 'left') + '</tr>' + cs.map((c) => '<tr>' + rTd(rEsc(c.name), 'left') + rTd(Math.round(c.qty)) + rTd(rMoney(c.gross)) + '<td class="td" width="34%">' + rHBar(c.gross, maxC) + '</td></tr>').join('')); }
+  if (d.categories && d.categories.length) h += rGroupRows(rGroupCats(d.categories, v.key));
   else if (d.noItems) h += '<div class="s" style="padding-top:6px">Item detail isn\'t available for this day (the cafe used Bepoz, which didn\'t record items, before 17 Nov).</div>';
-  if (d.people.length) h += '<div class="s" style="padding:8px 0 0;font-size:12px;line-height:18px;color:' + R.ink + '"><b>Who worked:</b> ' + d.people.slice().sort((a, b) => String(((a.times || [])[0] || {}).in).localeCompare(String(((b.times || [])[0] || {}).in))).map((p) =>
-    rEsc(p.name) + (cafe && p.section === 'kitchen' ? ' (kitchen)' : '') + ' ' + (p.times || []).map((x) => rTime(x.in) + '–' + (x.out ? rTime(x.out) : 'still in')).join(', ') + ' · ' + Math.round(p.hours * 10) / 10 + 'h' + (p.forgotOut ? ' <span style="color:' + R.warn + '">no clock-out</span>' : '') + (p.noClock ? ' <span style="color:' + R.warn + '">no timesheet</span>' : '')).join('<br>') + '</div>';
   if (d.discounts && d.discounts.length) h += '<div class="s" style="padding:6px 0 0;font-size:12px"><b>Discounts:</b> ' + d.discounts.map((x) => rEsc(x.name) + ' ×' + x.count + ' ' + rMoney(x.amount)).join(' · ') + '</div>';
   return h + '</div>';
 }
@@ -2889,3 +2900,4 @@ export default {
     return new Response('Not found', { status: 404 });
   }
 };
+     
