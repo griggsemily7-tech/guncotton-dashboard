@@ -1883,23 +1883,25 @@ const rDelta = (a, b) => (a == null || b == null || !b) ? '' : (() => { const d 
 const rWageCol = (x, t) => x == null ? R.ink : (x * 100 > t ? R.warn : R.good);
 const rTime = (iso) => new Date(iso).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit', timeZone: 'Australia/Brisbane' }).replace(' ', '').toLowerCase();
 const rDate = (d, opts) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { timeZone: 'UTC', ...(opts || { weekday: 'short', day: 'numeric', month: 'short' }) });
+const R_CSS = '.th{padding:6px 8px;font:11px Arial,Helvetica,sans-serif;letter-spacing:.04em;text-transform:uppercase;color:#6b7280;border-bottom:2px solid #e5e7eb}.td{padding:6px 8px;font:13px Arial,Helvetica,sans-serif;color:#1a202c;border-bottom:1px solid #e5e7eb}.h2{font:bold 15px Arial,Helvetica,sans-serif;color:#0f1720;margin:22px 0 6px}.v{font:10px Arial,Helvetica,sans-serif;color:#6b7280;line-height:12px}.l{font:11px Arial,Helvetica,sans-serif;color:#6b7280;padding-top:3px}.s{font:10px Arial,Helvetica,sans-serif;color:#6b7280;line-height:13px}.c{font-family:Arial,Helvetica,sans-serif}';
+// Bars drawn from table cells (they survive email). Each item: label, value, display (above the bar), sub / sub2 (small lines under the label).
 function rVBars(items, height) {
   const H = height || 130, usable = H - 16, max = Math.max(1, ...items.map((i) => i.value || 0));
-  return '<table cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse"><tr>' + items.map((i) => {
+  return '<table cellpadding="0" cellspacing="0" border="0" width="100%"><tr>' + items.map((i) => {
     const h = Math.max(1, Math.round((i.value || 0) / max * usable)), gap = H - h;
-    return '<td align="center" valign="bottom" style="padding:0 2px"><table cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse"><tr><td height="' + gap + '" align="center" valign="bottom" style="height:' + gap + 'px;font-size:10px;line-height:12px;color:' + R.muted + '">' + (i.display || '') + '</td></tr>' +
-      '<tr><td height="' + h + '" bgcolor="' + (i.color || R.blue) + '" style="height:' + h + 'px;font-size:0;line-height:0">&nbsp;</td></tr></table>' +
-      '<div style="font-size:11px;color:' + R.muted + ';padding-top:3px">' + rEsc(i.label) + '</div></td>';
+    return '<td align="center" valign="bottom" style="padding:0 2px"><table cellpadding="0" cellspacing="0" border="0" width="100%"><tr><td height="' + gap + '" align="center" valign="bottom" class="v">' + (i.display || '') + '</td></tr>' +
+      '<tr><td height="' + h + '" bgcolor="' + (i.color || R.blue) + '" style="font-size:0;line-height:0">&nbsp;</td></tr></table>' +
+      '<div class="l" align="center">' + rEsc(i.label) + '</div>' + (i.sub ? '<div class="s" align="center">' + i.sub + '</div>' : '') + (i.sub2 ? '<div class="s" align="center">' + i.sub2 + '</div>' : '') + '</td>';
   }).join('') + '</tr></table>';
 }
 function rHBar(value, max, color) {
   const p = max > 0 ? Math.max(1, Math.min(100, value / max * 100)) : 1;
-  return '<table cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse"><tr><td width="' + p.toFixed(1) + '%" height="8" bgcolor="' + (color || R.blue) + '" style="height:8px;font-size:0;line-height:0">&nbsp;</td><td style="font-size:0">&nbsp;</td></tr></table>';
+  return '<table cellpadding="0" cellspacing="0" border="0" width="100%"><tr><td width="' + p.toFixed(0) + '%" height="8" bgcolor="' + (color || R.blue) + '" style="font-size:0;line-height:0">&nbsp;</td><td></td></tr></table>';
 }
-const rTh = (t, al) => '<td style="padding:6px 8px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:' + R.muted + ';border-bottom:2px solid ' + R.line + ';text-align:' + (al || 'right') + '">' + t + '</td>';
-const rTd = (t, al, extra) => '<td style="padding:6px 8px;font-size:13px;border-bottom:1px solid ' + R.line + ';text-align:' + (al || 'right') + ';' + (extra || '') + '">' + t + '</td>';
-const rTable = (inner) => '<table cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse;font-family:Arial,Helvetica,sans-serif">' + inner + '</table>';
-const rH2 = (t) => '<div style="font-size:15px;font-weight:bold;color:' + R.navy + ';margin:22px 0 6px;font-family:Arial,Helvetica,sans-serif">' + t + '</div>';
+const rTh = (t, al) => '<td class="th" align="' + (al || 'right') + '">' + t + '</td>';
+const rTd = (t, al, extra) => '<td class="td" align="' + (al || 'right') + '"' + (extra ? ' style="' + extra + '"' : '') + '>' + t + '</td>';
+const rTable = (inner) => '<table cellpadding="0" cellspacing="0" border="0" width="100%" class="c">' + inner + '</table>';
+const rH2 = (t) => '<div class="h2">' + t + '</div>';
 function rKpis(items) {
   return '<table cellpadding="0" cellspacing="8" border="0" width="100%" style="border-collapse:separate;font-family:Arial,Helvetica,sans-serif"><tr>' + items.map((k) =>
     '<td valign="top" width="' + Math.floor(100 / items.length) + '%" style="background:' + R.soft + ';border-radius:8px;padding:10px 12px"><div style="font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:' + R.muted + '">' + k.label + '</div>' +
@@ -1933,12 +1935,12 @@ function rVenueSummary(v, t, pageBreak) {
   h += rH2('Wage % by day') + rVBars(v.days.map((d) => { const wp = d.sales ? d.wages / d.sales : 0; return { label: rDate(d.date, { weekday: 'short' }), value: wp, display: d.sales ? rPct(wp, 0) : '', color: rWageCol(wp, t) === R.warn ? R.warn : R.good }; }), 110);
   if (v.goals) {
     const g = v.goals; h += rH2('Sales goals for the week') + rTable('<tr>' + rTh('Category', 'left') + rTh('Sold') + rTh('Sales') + rTh('Goal') + rTh('% of goal') + rTh('', 'left') + '</tr>' +
-      Object.keys(g.rows).map((k) => { const x = g.rows[k], r = x.goal ? x.gross / x.goal : null; return '<tr>' + rTd(rEsc(k), 'left') + rTd(Math.round(x.count)) + rTd(rMoney(x.gross)) + rTd(rMoney(x.goal)) + rTd(r == null ? '–' : Math.round(r * 100) + '%', 'right', 'font-weight:bold;color:' + (r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad)) + '<td style="width:22%;border-bottom:1px solid ' + R.line + '">' + rHBar(x.gross, x.goal, r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad) + '</td></tr>'; }).join('') +
-      (g.donut.goalUnits || g.donut.units ? (() => { const r = g.donut.goalUnits ? g.donut.units / g.donut.goalUnits : null; return '<tr>' + rTd('Donuts', 'left') + rTd(Math.round(g.donut.units)) + rTd(rMoney(g.donut.gross)) + rTd(rMoney(g.donut.goalGross)) + rTd(r == null ? '–' : Math.round(r * 100) + '%', 'right', 'font-weight:bold;color:' + (r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad)) + '<td style="border-bottom:1px solid ' + R.line + '">' + rHBar(g.donut.units, g.donut.goalUnits, r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad) + '</td></tr>'; })() : '') +
+      Object.keys(g.rows).map((k) => { const x = g.rows[k], r = x.goal ? x.gross / x.goal : null; return '<tr>' + rTd(rEsc(k), 'left') + rTd(Math.round(x.count)) + rTd(rMoney(x.gross)) + rTd(rMoney(x.goal)) + rTd(r == null ? '–' : Math.round(r * 100) + '%', 'right', 'font-weight:bold;color:' + (r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad)) + '<td class="td" width="22%">' + rHBar(x.gross, x.goal, r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad) + '</td></tr>'; }).join('') +
+      (g.donut.goalUnits || g.donut.units ? (() => { const r = g.donut.goalUnits ? g.donut.units / g.donut.goalUnits : null; return '<tr>' + rTd('Donuts', 'left') + rTd(Math.round(g.donut.units)) + rTd(rMoney(g.donut.gross)) + rTd(rMoney(g.donut.goalGross)) + rTd(r == null ? '–' : Math.round(r * 100) + '%', 'right', 'font-weight:bold;color:' + (r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad)) + '<td class="td">' + rHBar(g.donut.units, g.donut.goalUnits, r >= 1 ? R.good : r >= 0.8 ? R.warn : R.bad) + '</td></tr>'; })() : '') +
       '<tr>' + rTd('<b>Total gross sales</b>', 'left') + rTd('') + rTd('<b>' + rMoney(g.total) + '</b>') + rTd('<b>' + rMoney(g.goal) + '</b>') + rTd('<b>' + (g.goal ? Math.round(g.total / g.goal * 100) + '%' : '–') + '</b>') + '<td></td></tr></table>');
   }
   if (v.categories.length) { const maxC = v.categories[0].gross || 1;
-    h += rH2('What sold (week)') + rTable('<tr>' + rTh('Category', 'left') + rTh('Sold') + rTh('Sales') + rTh('', 'left') + '</tr>' + v.categories.slice(0, 14).map((c) => '<tr>' + rTd(rEsc(c.name), 'left') + rTd(Math.round(c.qty)) + rTd(rMoney(c.gross)) + '<td style="width:34%;padding:0 8px;border-bottom:1px solid ' + R.line + '">' + rHBar(c.gross, maxC) + '</td></tr>').join('') + '</table>'); }
+    h += rH2('What sold (week)') + rTable('<tr>' + rTh('Category', 'left') + rTh('Sold') + rTh('Sales') + rTh('', 'left') + '</tr>' + v.categories.slice(0, 14).map((c) => '<tr>' + rTd(rEsc(c.name), 'left') + rTd(Math.round(c.qty)) + rTd(rMoney(c.gross)) + '<td class="td" width="34%">' + rHBar(c.gross, maxC) + '</td></tr>').join('') + '</table>'); }
   if (v.discounts.length) h += rH2('Discounts given') + rTable('<tr>' + rTh('Discount', 'left') + rTh('Times') + rTh('Amount') + '</tr>' + v.discounts.map((d) => '<tr>' + rTd(rEsc(d.name), 'left') + rTd(d.count) + rTd(rMoney(d.amount)) + '</tr>').join('') + '</table>');
   if (v.staff.length) h += rH2('Staff costs (week)') + rTable('<tr>' + rTh('Name', 'left') + rTh('Hours') + rTh('Per hour') + rTh('Total cost') + '</tr>' + v.staff.slice().sort((a, b) => b.cost - a.cost).map((p) => '<tr>' + rTd(rEsc(p.name) + (p.trial ? ' <span style="color:#6366f1;font-size:11px">trial</span>' : ''), 'left') + rTd((Math.round(p.hours * 10) / 10)) + rTd('$' + p.perHour.toFixed(2)) + rTd(rMoney(p.cost)) + '</tr>').join('') + '</table>');
   if (v.flags.length) h += rH2('Worth a look') + '<div style="font-size:13px;color:' + R.ink + ';line-height:1.6;font-family:Arial,Helvetica,sans-serif">' + v.flags.map((f) => '• ' + rEsc(f)).join('<br>') + '</div>';
@@ -1959,7 +1961,7 @@ function rDayPage(v, d, t) {
   } else h += '<div style="color:' + R.muted + ';font-size:13px;padding:14px 0">No hourly figures for this day.</div>';
   if (d.categories && d.categories.length) {
     const maxC = d.categories.slice().sort((a, b) => b.gross - a.gross)[0].gross || 1;
-    h += rH2('What sold') + rTable('<tr>' + rTh('Category', 'left') + rTh('Sold') + rTh('Sales') + rTh('', 'left') + '</tr>' + d.categories.slice().sort((a, b) => b.gross - a.gross).slice(0, 12).map((c) => '<tr>' + rTd(rEsc(c.name), 'left') + rTd(Math.round(c.qty)) + rTd(rMoney(c.gross)) + '<td style="width:34%;padding:0 8px;border-bottom:1px solid ' + R.line + '">' + rHBar(c.gross, maxC) + '</td></tr>').join('') + '</table>');
+    h += rH2('What sold') + rTable('<tr>' + rTh('Category', 'left') + rTh('Sold') + rTh('Sales') + rTh('', 'left') + '</tr>' + d.categories.slice().sort((a, b) => b.gross - a.gross).slice(0, 12).map((c) => '<tr>' + rTd(rEsc(c.name), 'left') + rTd(Math.round(c.qty)) + rTd(rMoney(c.gross)) + '<td class="td" width="34%">' + rHBar(c.gross, maxC) + '</td></tr>').join('') + '</table>');
     const items = []; d.categories.forEach((c) => (c.items || []).forEach((i) => items.push({ ...i, cat: c.name }))); items.sort((a, b) => b.qty - a.qty);
     h += rH2('Top items') + rTable('<tr>' + rTh('Item', 'left') + rTh('Category', 'left') + rTh('Sold') + rTh('Sales') + '</tr>' + items.slice(0, 10).map((i) => '<tr>' + rTd(rEsc(i.name), 'left') + rTd('<span style="color:' + R.muted + '">' + rEsc(i.cat) + '</span>', 'left') + rTd(Math.round(i.qty)) + rTd(rMoney(i.gross)) + '</tr>').join('') + '</table>');
   } else if (d.noItems) h += '<div style="color:' + R.muted + ';font-size:12px;padding-top:8px">Item detail isn\'t available for this day (the cafe used Bepoz, which didn\'t record items, before 17 Nov).</div>';
@@ -1967,6 +1969,37 @@ function rDayPage(v, d, t) {
   if (d.people.length) h += rH2('Who worked') + rTable('<tr>' + rTh('Name', 'left') + (cafe ? rTh('Section', 'left') : '') + rTh('Times', 'left') + rTh('Hours') + rTh('Cost') + '</tr>' + d.people.slice().sort((a, b) => String((a.times[0] || {}).in).localeCompare(String((b.times[0] || {}).in))).map((p) => '<tr>' + rTd(rEsc(p.name) + (p.forgotOut ? ' <span style="color:' + R.warn + ';font-size:11px">no clock-out</span>' : '') + (p.noClock ? ' <span style="color:' + R.warn + ';font-size:11px">no timesheet</span>' : ''), 'left') +
     (cafe ? rTd(p.section === 'kitchen' ? 'Kitchen' : p.section === 'both' ? 'Both' : 'Front', 'left') : '') + rTd((p.times || []).map((x) => rTime(x.in) + ' – ' + (x.out ? rTime(x.out) : 'still in')).join(', '), 'left') + rTd(Math.round(p.hours * 10) / 10) + rTd(rMoney(p.cost)) + '</tr>').join('') + '</table>');
   return h + '</div>';
+}
+// A shorter version of a day's page for the email itself: the same numbers and the hour-by-hour chart, with wage % and staff under each hour.
+function rDayCompact(v, d, t) {
+  const cafe = v.key === 'guncotton', wp = d.sales ? d.wages / d.sales : null, tx = d.count;
+  let h = '<div class="c" style="margin-top:26px"><div style="background:' + R.navy + ';color:#fff;padding:9px 14px;font:bold 15px Arial,Helvetica,sans-serif">' + rDate(d.date, { weekday: 'long', day: 'numeric', month: 'long' }) + '</div>';
+  h += rKpis([{ label: 'Sales (incl. GST)', value: rMoney(d.sales), sub: d.prevSales ? rDelta(d.sales, d.prevSales) + ' vs last ' + d.weekday : '' }, { label: 'Transactions', value: tx, sub: tx ? 'avg $' + (d.sales / tx).toFixed(2) : '' },
+    { label: 'Wage %', value: rPct(wp), color: rWageCol(wp, t), sub: rMoney(d.wages) + ' · ' + Math.round(d.hours * 10) / 10 + ' hrs' },
+    cafe ? { label: 'Front / kitchen', value: (d.kitchenSales > 0 && d.sales - d.kitchenSales > 0 ? rPct(d.foh / (d.sales - d.kitchenSales), 0) : '–') + ' / ' + (d.kitchenSales > 0 ? rPct(d.kitchenWages / d.kitchenSales, 0) : '–'), sub: 'kitchen food ' + (d.kitchenSales != null ? rMoney(d.kitchenSales) : 'n/a') } : { label: 'Staff', value: d.people.length, sub: 'people worked' }]);
+  if (d.hourly.length) {
+    const peak = d.hourly.reduce((b, x) => (x.sales > b.sales ? x : b), d.hourly[0]);
+    h += '<div class="s" style="padding:6px 0 2px">Revenue per hour · under each hour: wage % and staff</div>' + rVBars(d.hourly.map((x) => ({ label: (x.hour % 12 || 12) + (x.hour < 12 ? 'a' : 'p'), value: x.sales,
+      display: x.sales && (d.hourly.length <= 12 || x === peak) ? rMoney(x.sales) : '', color: x === peak && x.sales ? R.blue : '#93b4f5', sub: x.sales && x.wages ? '<span style="color:' + rWageCol(x.wages / x.sales, t) + '">' + rPct(x.wages / x.sales, 0) + '</span>' : (x.wages ? rMoney(x.wages) : ''), sub2: x.people ? x.people + ' staff' : '' })), 120);
+  } else h += '<div class="s" style="padding:8px 0">No hourly figures for this day.</div>';
+  if (d.categories && d.categories.length) { const cs = d.categories.slice().sort((a, b) => b.gross - a.gross).slice(0, 5), maxC = cs[0].gross || 1;
+    h += rTable('<tr>' + rTh('What sold', 'left') + rTh('Sold') + rTh('Sales') + rTh('', 'left') + '</tr>' + cs.map((c) => '<tr>' + rTd(rEsc(c.name), 'left') + rTd(Math.round(c.qty)) + rTd(rMoney(c.gross)) + '<td class="td" width="34%">' + rHBar(c.gross, maxC) + '</td></tr>').join('')); }
+  else if (d.noItems) h += '<div class="s" style="padding-top:6px">Item detail isn\'t available for this day (the cafe used Bepoz, which didn\'t record items, before 17 Nov).</div>';
+  if (d.people.length) h += '<div class="s" style="padding:8px 0 0;font-size:12px;line-height:18px;color:' + R.ink + '"><b>Who worked:</b> ' + d.people.slice().sort((a, b) => String(((a.times || [])[0] || {}).in).localeCompare(String(((b.times || [])[0] || {}).in))).map((p) =>
+    rEsc(p.name) + (cafe && p.section === 'kitchen' ? ' (kitchen)' : '') + ' ' + (p.times || []).map((x) => rTime(x.in) + '–' + (x.out ? rTime(x.out) : 'still in')).join(', ') + ' · ' + Math.round(p.hours * 10) / 10 + 'h' + (p.forgotOut ? ' <span style="color:' + R.warn + '">no clock-out</span>' : '') + (p.noClock ? ' <span style="color:' + R.warn + '">no timesheet</span>' : '')).join('<br>') + '</div>';
+  if (d.discounts && d.discounts.length) h += '<div class="s" style="padding:6px 0 0;font-size:12px"><b>Discounts:</b> ' + d.discounts.map((x) => rEsc(x.name) + ' ×' + x.count + ' ' + rMoney(x.amount)).join(' · ') + '</div>';
+  return h + '</div>';
+}
+// One email per venue: that venue's week summary, then a section for each day.
+function renderVenueEmailHtml(data, idx, opts) {
+  opts = opts || {}; const v = data.venues[idx], t = data.target, title = 'Weekly summary · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short', year: 'numeric' });
+  let body = '<div class="c"><div style="font-size:22px;font-weight:bold;color:' + R.navy + '">Gun Cotton Coffee Roastery</div><div style="font-size:15px;color:' + R.muted + '">' + title + '</div>' +
+    '<div style="font-size:12px;color:' + R.muted + ';padding-top:2px">All dollar figures include GST. Wages include super and holiday & sick pay, and exclude bonuses paid in pay runs.</div></div>';
+  body += rVenueSummary(v, t, false);
+  body += '<div class="c" style="font-size:20px;font-weight:bold;color:' + R.navy + ';margin-top:34px;border-top:3px solid ' + R.navy + ';padding-top:10px">Day by day · ' + rEsc(v.label) + '</div>';
+  v.days.forEach((d) => { body += rDayCompact(v, d, t); });
+  if (opts.link) body += '<div class="c" style="margin:26px 0 6px;padding:14px 16px;border:1px solid ' + R.line + ';border-radius:8px;font-size:14px">' + opts.link + '</div>';
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + rEsc(title) + '</title><style>' + R_CSS + '</style></head><body style="margin:0;padding:0;background:#fff"><div style="max-width:780px;margin:0 auto;padding:16px">' + body + '</div></body></html>';
 }
 function renderWeekReportHtml(data, opts) {
   opts = opts || {}; const t = data.target, title = 'Weekly summary · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -1976,7 +2009,7 @@ function renderWeekReportHtml(data, opts) {
   if (opts.link) body += '<div style="margin:26px 0 6px;padding:14px 16px;border:1px solid ' + R.line + ';border-radius:8px;font-family:Arial,Helvetica,sans-serif;font-size:14px">' + opts.link + '</div>';
   if (opts.full) data.venues.forEach((v) => { v.days.forEach((d) => { body += rDayPage(v, d, t); }); });
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + rEsc(title) + '</title>' +
-    '<style>@page{size:A4;margin:12mm}body{margin:0;padding:0;background:#fff}.wrap{max-width:780px;margin:0 auto;padding:18px}@media print{.noprint{display:none}}</style></head><body><div class="wrap">' +
+    '<style>' + R_CSS + '@page{size:A4;margin:12mm}body{margin:0;padding:0;background:#fff}.wrap{max-width:780px;margin:0 auto;padding:18px}@media print{.noprint{display:none}}</style></head><body><div class="wrap">' +
     (opts.printBar ? '<div class="noprint" style="font-family:Arial,sans-serif;font-size:13px;color:#374151;background:#eef2ff;padding:10px 14px;border-radius:8px;margin-bottom:10px">Use your browser\'s <b>Print</b> and choose <b>Save as PDF</b> to keep this report. Each day starts on a new page.</div>' : '') + body + '</div></body></html>';
 }
 
@@ -2005,8 +2038,8 @@ async function sendWeeklyReport(env, weekStart, opts) {
   const to = String(env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean);
   if (!to.length) return { ok: false, error: 'REPORT_EMAIL_TO is not set in Cloudflare yet' };
   const week = weekStart || lastWeekStart(), data = await buildWeekReport(env, week);
-  const link = (env.PUBLIC_URL ? '<b>Full report with a page for every day:</b> <a href="' + rEsc(env.PUBLIC_URL) + '/report?week=' + week + '">open it in the dashboard</a> (you\'ll need to sign in), or open the attached file.' : 'The attached file has the full report with a page for every day.');
-  const summaryHtml = renderWeekReportHtml(data, { link }), fullHtml = renderWeekReportHtml(data, { full: true, printBar: true });
+  const link = (env.PUBLIC_URL ? '<b>Prefer one page per day to print or save as a PDF?</b> The attached file has everything for both venues, or <a href="' + rEsc(env.PUBLIC_URL) + '/report?week=' + week + '">open it in the dashboard</a> (you\'ll need to sign in).' : 'The attached file has the full report for both venues, one page per day, ready to print or save as a PDF.');
+  const fullHtml = renderWeekReportHtml(data, { full: true, printBar: true });
   const name = 'Weekly-report-' + week;
   const attachments = [{ filename: name + '.html', content: b64encode(new TextEncoder().encode(fullHtml)) }];
   let pdfNote = '';
@@ -2017,9 +2050,15 @@ async function sendWeeklyReport(env, weekStart, opts) {
       else pdfNote = 'PDF not made (' + r.status + ')';
     } catch (e) { pdfNote = 'PDF not made: ' + String(e && e.message || e).slice(0, 80); }
   }
-  const sent = await sendEmailNow(env, { to, subject: 'Weekly summary · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short' }), html: summaryHtml, attachments });
-  if (!sent.ok) return { ok: false, error: sent.error, week };
-  return { ok: true, week, to, via: sent.via, attached: attachments.map((a) => a.filename), pdfNote };
+  let via = null; const sizes = [];
+  for (let idx = 0; idx < data.venues.length; idx++) {
+    const v = data.venues[idx], html = renderVenueEmailHtml(data, idx, { link: idx === 0 ? link : 'The full report for both venues (one page per day) is attached to the other email, <b>' + rEsc(data.venues[0].label) + '</b>.' });
+    sizes.push(Math.round(html.length / 1024));
+    const sent = await sendEmailNow(env, { to, subject: 'Weekly summary · ' + v.label + ' · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short' }), html, attachments: idx === 0 ? attachments : [] });
+    if (!sent.ok) return { ok: false, error: (idx ? v.label + ' email: ' : '') + sent.error, week };
+    via = sent.via;
+  }
+  return { ok: true, week, to, via, emails: data.venues.length, sizesKB: sizes, attached: attachments.map((a) => a.filename), pdfNote };
 }
 
 export default {
