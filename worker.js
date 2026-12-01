@@ -2007,9 +2007,11 @@ function renderVenueEmailHtml(data, idx, opts) {
   opts = opts || {}; const v = data.venues[idx], t = data.target, title = 'Weekly summary · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short', year: 'numeric' });
   let body = '<div class="c"><div style="font-size:22px;font-weight:bold;color:' + R.navy + '">Gun Cotton Coffee Roastery</div><div style="font-size:15px;color:' + R.muted + '">' + title + '</div>' +
     '<div style="font-size:12px;color:' + R.muted + ';padding-top:2px">All dollar figures include GST. Wages include super and holiday & sick pay, and exclude bonuses paid in pay runs.</div></div>';
-  body += rVenueSummary(v, t, false);
-  body += '<div class="c" style="font-size:20px;font-weight:bold;color:' + R.navy + ';margin-top:34px;border-top:3px solid ' + R.navy + ';padding-top:10px">Day by day · ' + rEsc(v.label) + '</div>';
-  v.days.forEach((d) => { body += rDayCompact(v, d, t); });
+  if (opts.part !== 'days') body += rVenueSummary(v, t, false);
+  if (opts.part !== 'summary') {
+    body += '<div class="c" style="font-size:20px;font-weight:bold;color:' + R.navy + ';' + (opts.part === 'days' ? 'margin-top:18px;' : 'margin-top:34px;border-top:3px solid ' + R.navy + ';padding-top:10px;') + '">Day by day · ' + rEsc(v.label) + '</div>';
+    v.days.forEach((d) => { body += rDayCompact(v, d, t); });
+  }
   if (opts.link) body += '<div class="c" style="margin:26px 0 6px;padding:14px 16px;border:1px solid ' + R.line + ';border-radius:8px;font-size:14px">' + opts.link + '</div>';
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + rEsc(title) + '</title><style>' + R_CSS + '</style></head><body style="margin:0;padding:0;background:#fff"><div style="max-width:780px;margin:0 auto;padding:16px">' + body + '</div></body></html>';
 }
@@ -2062,15 +2064,21 @@ async function sendWeeklyReport(env, weekStart, opts) {
       else pdfNote = 'PDF not made (' + r.status + ')';
     } catch (e) { pdfNote = 'PDF not made: ' + String(e && e.message || e).slice(0, 80); }
   }
+  // Gmail cuts an email off after about 100KB (phones show "View entire message"). If a venue's email gets near that, it goes as two: the summary, then the day by day.
+  const limit = (parseInt(env.REPORT_SPLIT_KB, 10) || 88) * 1024, otherLink = 'The full report for both venues (one page per day) is attached to the other email, <b>' + rEsc(data.venues[0].label) + '</b>.', parts = [];
+  data.venues.forEach((v, idx) => {
+    const lk = idx === 0 ? link : otherLink, subj = 'Weekly summary · ' + v.label + ' · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short' }), whole = renderVenueEmailHtml(data, idx, { link: lk });
+    if (whole.length > limit) { parts.push({ subject: subj + ' (1 of 2: summary)', html: renderVenueEmailHtml(data, idx, { link: lk, part: 'summary' }) }, { subject: subj + ' (2 of 2: day by day)', html: renderVenueEmailHtml(data, idx, { part: 'days' }) }); }
+    else parts.push({ subject: subj, html: whole });
+  });
   let via = null; const sizes = [];
-  for (let idx = 0; idx < data.venues.length; idx++) {
-    const v = data.venues[idx], html = renderVenueEmailHtml(data, idx, { link: idx === 0 ? link : 'The full report for both venues (one page per day) is attached to the other email, <b>' + rEsc(data.venues[0].label) + '</b>.' });
-    sizes.push(Math.round(html.length / 1024));
-    const sent = await sendEmailNow(env, { to, subject: 'Weekly summary · ' + v.label + ' · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short' }), html, attachments: idx === 0 ? attachments : [] });
-    if (!sent.ok) return { ok: false, error: (idx ? v.label + ' email: ' : '') + sent.error, week };
+  for (let k = 0; k < parts.length; k++) {
+    sizes.push(Math.round(parts[k].html.length / 1024));
+    const sent = await sendEmailNow(env, { to, subject: parts[k].subject, html: parts[k].html, attachments: k === 0 ? attachments : [] });
+    if (!sent.ok) return { ok: false, error: sent.error, week };
     via = sent.via;
   }
-  return { ok: true, week, to, via, emails: data.venues.length, sizesKB: sizes, attached: attachments.map((a) => a.filename), pdfNote };
+  return { ok: true, week, to, via, emails: parts.length, sizesKB: sizes, attached: attachments.map((a) => a.filename), pdfNote };
 }
 
 export default {
@@ -2453,7 +2461,7 @@ export default {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton';
       const days = Math.max(1, Math.min(21, parseInt(url.searchParams.get('days') || '14', 10) || 14));
-      try { return json(await rosterForecast(env, venue, days)); }
+      try { const r = await rosterForecast(env, venue, days); return json({ ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest) })) }); }
       catch (e) { return json({ error: String(e && e.message || e) }); }
     }
     if (path === '/api/roubler-wages') {
@@ -2464,7 +2472,9 @@ export default {
       try {
         await roublerRefresh(env);
         const [c, p] = await Promise.all([roublerWages(env, ...cur.split(':')), ok(prev) ? roublerWages(env, ...prev.split(':')) : null]);
-        return json({ cur: c, prev: p });
+        // Per-person names, hours and pay stay on the server (they're used for the totals and the weekly email, but never sent to the browser).
+        const strip = (x) => { if (!x) return x; const o = {}; Object.keys(x).forEach((v) => { const b = x[v]; if (!b || typeof b !== 'object') { o[v] = b; return; } const c = { ...b }; delete c.people; delete c.notClockedIn; if (c.hourly) c.hourly = c.hourly.map((h) => { const { who, ...rest } = h; return rest; }); o[v] = c; }); return o; };
+        return json({ cur: strip(c), prev: strip(p) });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
     }
     if (path === '/api/square-breakdown-range') {
