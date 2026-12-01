@@ -37,6 +37,12 @@ async function getSessionKey(env) {
   }
   _sessionKeyCache = k; return k;
 }
+const PW_CHANGED = { t: 0, v: 0 };
+async function pwChangedAt(env) {
+  if (Date.now() - PW_CHANGED.t < 20000) return PW_CHANGED.v;
+  let v = 0; try { v = parseInt(await env.TOKENS.get('sys:pw_changed'), 10) || 0; } catch (e) {}
+  PW_CHANGED.t = Date.now(); PW_CHANGED.v = v; return v;
+}
 async function passcodeSet(env) { return !!(await env.TOKENS.get('sys:passcode_hash')); }
 async function makeSession(env) {
   const payload = 'v1.' + Math.floor(Date.now() / 1000);
@@ -48,7 +54,7 @@ async function validSession(env, token) {
   const payload = token.slice(0, i);
   if (!timingSafeEqual(token.slice(i + 1), await hmacB64(await getSessionKey(env), payload))) return false;
   const issued = parseInt(payload.split('.')[1], 10);
-  return !!issued && (Date.now() / 1000 - issued) <= SESSION_TTL;
+  return !!issued && issued >= await pwChangedAt(env) && (Date.now() / 1000 - issued) <= SESSION_TTL;
 }
 const OWNER_TTL = 60 * 60 * 12;
 async function makeOwnerToken(env) { const payload = 'o1.' + Math.floor(Date.now() / 1000); return payload + '.' + await hmacB64(await getSessionKey(env), payload); }
@@ -58,7 +64,7 @@ async function validOwner(env, token) {
   const payload = token.slice(0, i);
   if (!payload.startsWith('o1.') || !timingSafeEqual(token.slice(i + 1), await hmacB64(await getSessionKey(env), payload))) return false;
   const issued = parseInt(payload.split('.')[1], 10);
-  return !!issued && (Date.now() / 1000 - issued) <= OWNER_TTL;
+  return !!issued && issued >= await pwChangedAt(env) && (Date.now() / 1000 - issued) <= OWNER_TTL;
 }
 const ownerCookie = (token, maxAge) => 'vd_owner=' + encodeURIComponent(token) + '; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=' + maxAge;
 function getCookie(request, name) {
@@ -2116,6 +2122,22 @@ export default {
       let body; try { body = await request.json(); } catch (e) { return json({ ok: false }, 400); }
       if (!timingSafeEqual(String((body && body.password) || ''), String(env.OWNER_PASSWORD))) { await new Promise((r) => setTimeout(r, 600)); return json({ ok: false }, 401); }
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json', 'Set-Cookie': ownerCookie(await makeOwnerToken(env), OWNER_TTL) } });
+    }
+    // Change the shared dashboard password. Needs the owner view unlocked. Everyone else is signed out; this device stays signed in.
+    if (path === '/api/change-password' && request.method === 'POST') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!owner) return ownerOnly();
+      let body; try { body = await request.json(); } catch (e) { return json({ ok: false }, 400); }
+      const pw = String((body && body.password) || '');
+      if (pw.length < 6) return json({ ok: false, error: 'short' }, 400);
+      const saltB = new Uint8Array(16); crypto.getRandomValues(saltB);
+      const saltHex = Array.from(saltB).map((x) => x.toString(16).padStart(2, '0')).join('');
+      await env.TOKENS.put('sys:passcode_hash', saltHex + '.' + (await pbkdf2B64(pw, saltHex)));
+      const now = Math.floor(Date.now() / 1000);
+      await env.TOKENS.put('sys:pw_changed', String(now)); PW_CHANGED.t = Date.now(); PW_CHANGED.v = now;
+      const h = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      h.append('Set-Cookie', sessionCookie(await makeSession(env), SESSION_TTL)); h.append('Set-Cookie', ownerCookie(await makeOwnerToken(env), OWNER_TTL));
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: h });
     }
     if (path === '/api/owner-logout' && request.method === 'POST') return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json', 'Set-Cookie': ownerCookie('', 0) } });
     if (path === '/api/debug-daily') {
