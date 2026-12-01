@@ -1420,7 +1420,20 @@ async function loadOwnerBox(){
   if(!st){ box.textContent = 'Not available'; return; }
   if(!st.configured){ box.innerHTML = 'Not set up yet. In Cloudflare, add a <b>secret</b> called <b>OWNER_PASSWORD</b> with the password you want, then deploy.'; return; }
   if(st.unlocked){ box.innerHTML = '<span style="color:var(--good)">Owner view is ON</span> (it switches itself off after 12 hours). <button class="btn" id="ownerLock" style="margin-left:8px">Lock</button>';
-    document.getElementById('ownerLock').onclick = async ()=>{ await fetch('/api/owner-logout',{method:'POST'}); location.reload(); }; return; }
+    document.getElementById('ownerLock').onclick = async ()=>{ await fetch('/api/owner-logout',{method:'POST'}); location.reload(); };
+    box.insertAdjacentHTML('beforeend','<div style="margin-top:16px"><div style="color:var(--text,#e5e7eb);margin-bottom:6px"><b>Change the dashboard password</b> <span style="color:var(--muted)">(everyone else is signed out and needs the new one)</span></div>'+
+      '<input type="password" id="newPw1" placeholder="New password (at least 6 characters)" style="max-width:300px;display:block;margin-bottom:6px"><input type="password" id="newPw2" placeholder="Type it again" style="max-width:300px;display:block;margin-bottom:8px">'+
+      '<button class="btn" id="newPwGo">Change password</button> <span id="newPwMsg" style="margin-left:8px"></span></div>');
+    document.getElementById('newPwGo').onclick = async ()=>{
+      const a = document.getElementById('newPw1').value, b = document.getElementById('newPw2').value, msg = document.getElementById('newPwMsg');
+      msg.style.color = 'var(--bad)';
+      if(a.length < 6){ msg.textContent = 'Use at least 6 characters.'; return; }
+      if(a !== b){ msg.textContent = 'The two passwords don\'t match.'; return; }
+      const r = await fetch('/api/change-password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:a})});
+      if(r.ok){ msg.style.color = 'var(--good)'; msg.textContent = 'Changed. Everyone else will need the new password.'; document.getElementById('newPw1').value = ''; document.getElementById('newPw2').value = ''; }
+      else msg.textContent = 'It didn\'t change. Try again.';
+    };
+    return; }
   box.innerHTML = '<input type="password" id="ownerPw" placeholder="Owner password" style="max-width:240px"> <button class="btn" id="ownerGo">Unlock</button> <span id="ownerErr" style="color:var(--bad);margin-left:8px"></span>';
   const go = async ()=>{ const r = await fetch('/api/owner-login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('ownerPw').value})});
     if(r.ok) location.reload(); else document.getElementById('ownerErr').textContent = 'Wrong password.'; };
