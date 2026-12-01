@@ -50,6 +50,17 @@ async function validSession(env, token) {
   const issued = parseInt(payload.split('.')[1], 10);
   return !!issued && (Date.now() / 1000 - issued) <= SESSION_TTL;
 }
+const OWNER_TTL = 60 * 60 * 12;
+async function makeOwnerToken(env) { const payload = 'o1.' + Math.floor(Date.now() / 1000); return payload + '.' + await hmacB64(await getSessionKey(env), payload); }
+async function validOwner(env, token) {
+  if (!token || !env.OWNER_PASSWORD) return false;
+  const i = token.lastIndexOf('.'); if (i < 0) return false;
+  const payload = token.slice(0, i);
+  if (!payload.startsWith('o1.') || !timingSafeEqual(token.slice(i + 1), await hmacB64(await getSessionKey(env), payload))) return false;
+  const issued = parseInt(payload.split('.')[1], 10);
+  return !!issued && (Date.now() / 1000 - issued) <= OWNER_TTL;
+}
+const ownerCookie = (token, maxAge) => 'vd_owner=' + encodeURIComponent(token) + '; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=' + maxAge;
 function getCookie(request, name) {
   const m = (request.headers.get('Cookie') || '').match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
   return m ? decodeURIComponent(m[1]) : null;
@@ -2095,7 +2106,18 @@ export default {
     if (path === '/api/logout' && request.method === 'POST') return apiLogout();
 
     const loggedIn = await isLoggedIn(request, env);
+    const owner = loggedIn && await validOwner(env, getCookie(request, 'vd_owner'));   // unlocked with the owner password
+    const ownerOnly = () => json({ error: 'This shows pay details. Unlock owner view first (Settings tab on the dashboard), then open this again.' }, 403);
 
+    if (path === '/api/owner-status') { if (!loggedIn) return json({ error: 'auth' }, 401); return json({ configured: !!env.OWNER_PASSWORD, unlocked: owner }); }
+    if (path === '/api/owner-login' && request.method === 'POST') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!env.OWNER_PASSWORD) return json({ ok: false, error: 'not_configured' }, 400);
+      let body; try { body = await request.json(); } catch (e) { return json({ ok: false }, 400); }
+      if (!timingSafeEqual(String((body && body.password) || ''), String(env.OWNER_PASSWORD))) { await new Promise((r) => setTimeout(r, 600)); return json({ ok: false }, 401); }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json', 'Set-Cookie': ownerCookie(await makeOwnerToken(env), OWNER_TTL) } });
+    }
+    if (path === '/api/owner-logout' && request.method === 'POST') return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json', 'Set-Cookie': ownerCookie('', 0) } });
     if (path === '/api/debug-daily') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       try {
@@ -2314,6 +2336,7 @@ export default {
     }
     if (path === '/api/roubler-payrun-check') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!owner) return ownerOnly();
       const res = { steps: [] };
       try {
         const token = await roublerRefresh(env);
@@ -2381,6 +2404,7 @@ export default {
     // to see exactly how "Cart" shifts appear. Names are matched by part of the name: ?name=emily&days=14
     if (path === '/api/roster-names-check') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!owner) return ownerOnly();
       const q = String(url.searchParams.get('name') || '').toLowerCase().trim(), days = Math.min(30, parseInt(url.searchParams.get('days') || '14', 10) || 14);
       if (!q) return json({ error: 'add ?name=emily to the address' }, 400);
       try {
@@ -2400,6 +2424,7 @@ export default {
     // For one person at a time: ?name=lexi
     if (path === '/api/roubler-rate-check') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!owner) return ownerOnly();
       const q = String(url.searchParams.get('name') || '').toLowerCase().trim();
       if (!q) return json({ error: 'add ?name=lexi to the address' }, 400);
       try {
@@ -2461,7 +2486,7 @@ export default {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton';
       const days = Math.max(1, Math.min(21, parseInt(url.searchParams.get('days') || '14', 10) || 14));
-      try { const r = await rosterForecast(env, venue, days); return json({ ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest) })) }); }
+      try { const r = await rosterForecast(env, venue, days); return json(owner ? r : { ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest) })) }); }
       catch (e) { return json({ error: String(e && e.message || e) }); }
     }
     if (path === '/api/roubler-wages') {
@@ -2474,7 +2499,7 @@ export default {
         const [c, p] = await Promise.all([roublerWages(env, ...cur.split(':')), ok(prev) ? roublerWages(env, ...prev.split(':')) : null]);
         // Per-person names, hours and pay stay on the server (they're used for the totals and the weekly email, but never sent to the browser).
         const strip = (x) => { if (!x) return x; const o = {}; Object.keys(x).forEach((v) => { const b = x[v]; if (!b || typeof b !== 'object') { o[v] = b; return; } const c = { ...b }; delete c.people; delete c.notClockedIn; if (c.hourly) c.hourly = c.hourly.map((h) => { const { who, ...rest } = h; return rest; }); o[v] = c; }); return o; };
-        return json({ cur: strip(c), prev: strip(p) });
+        return json(owner ? { cur: c, prev: p } : { cur: strip(c), prev: strip(p) });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
     }
     if (path === '/api/square-breakdown-range') {
@@ -2699,6 +2724,7 @@ export default {
     // Roubler's own docs gave us. Its raw output/errors are exactly the "test results" Joyce asked for.
     if (path === '/api/roubler-test') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!owner) return ownerOnly();
       const listEmployees = {
         operationName: 'ListEmployees',
         query: 'query ListEmployees($rosterable: Boolean, $onlyDeleted: Boolean, $statuses: [EmployeeStatus!], $visible: Boolean, $locationId: ID, $positionId: ID, $paygroupId: ID) {  employees(rosterable: $rosterable, onlyDeleted: $onlyDeleted, statuses: $statuses, visible: $visible, locationId: $locationId, positionId: $positionId, paygroupId: $paygroupId) {id location { id name } position { id name } payType startDate person { id firstName lastName fullName gender dateOfBirth } rosterable }}'
@@ -2717,6 +2743,7 @@ export default {
     // Runs the queries one after another on ONE access token (no parallel token refreshes).
     if (path === '/api/roubler-tests') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!owner) return ownerOnly();
       const end = new Date();
       const start = new Date(end.getTime() - 14 * 86400000);
       const range = { startTime: start.toISOString(), endTime: end.toISOString() };
