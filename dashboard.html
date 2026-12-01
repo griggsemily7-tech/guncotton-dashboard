@@ -231,6 +231,9 @@
     <input type="text" id="set-cogstarget" placeholder="e.g. 30">
     <input type="hidden" id="set-profittarget">
     <button class="btn" onclick="saveSettings()">Save targets</button>
+    <h3 style="margin-top:26px">Owner view</h3>
+    <div class="sub" style="margin-bottom:8px">Staff costs for each person (and what each shift costs on the Roster tab) are hidden unless you unlock this with the owner password.</div>
+    <div id="ownerBox" style="color:var(--muted)">Loading…</div>
     <p style="margin-top:20px"><button class="btn" style="background:#374151" onclick="logout()">Log out</button></p>
   </div>
 </div>
@@ -674,7 +677,7 @@ async function loadRoster(){
   }
   html += data.days.map((d,i)=>{
     const dt = new Date(d.date+'T00:00:00Z').toLocaleDateString('en-AU',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
-    const people = (d.people||[]).map(p=>'<div class="whorow"><span>'+escHtml(p.name)+(cafe && p.section ? '<em style="color:var(--muted)">'+(p.section==='kitchen'?'kitchen':'front')+'</em>' : '')+(p.draft?'<em>draft</em>':'')+(p.estimated?'<em>estimated cost</em>':'')+'</span><span>'+fmtT(p.start)+' – '+fmtT(p.end)+' · '+(Math.round(p.hours*10)/10)+'h</span></div>').join('');
+    const people = (d.people||[]).map(p=>'<div class="whorow"><span>'+escHtml(p.name)+(cafe && p.section ? '<em style="color:var(--muted)">'+(p.section==='kitchen'?'kitchen':'front')+'</em>' : '')+(p.draft?'<em>draft</em>':'')+(p.estimated?'<em>estimated cost</em>':'')+'</span><span>'+fmtT(p.start)+' – '+fmtT(p.end)+' · '+(Math.round(p.hours*10)/10)+'h'+(p.cost!=null ? ' · '+m(p.cost) : '')+'</span></div>').join('');
     const who = d.people && d.people.length ? ' <span style="color:var(--muted);font-size:12px">· '+d.people.length+(d.people.length===1?' shift':' shifts')+'</span>' : ' <span style="color:var(--muted);font-size:12px">· nobody rostered</span>';
     let cells, extra = '';
     if(cafe){
@@ -1316,6 +1319,7 @@ function renderCards(data){
       targetLines.wagepct += '<div id="cardSplit" data-range="'+key+'">'+(CAFE_CARD[key] || '<div style="color:var(--muted);font-size:12px;margin-top:8px">Working out the split…</div>')+'</div>';
       setTimeout(fillCardSplit, 0);
     }
+    if (rb.people && rb.people.length) targetLines.wagepct += '<br><a href="#staffSection" style="color:inherit">See staff costs ↓</a>';
   }
   renderStaff(rb, revenue);
   if (!isNaN(cogsTarget) && cogsPct != null) {
@@ -1386,6 +1390,7 @@ document.querySelectorAll('.tab').forEach(t=>{
     });
     if(t.dataset.tab==='roster') loadRoster();
     if(t.dataset.tab==='report') loadReportTab();
+    if(t.dataset.tab==='settings') loadOwnerBox();
   };
 });
 
@@ -1408,6 +1413,18 @@ function saveSettings(){
   localStorage.setItem('vd_profittarget', document.getElementById('set-profittarget').value.trim());
   loadSettings();
   fetchData();
+}
+async function loadOwnerBox(){
+  const box = document.getElementById('ownerBox'); let st = null;
+  try { st = await fetch('/api/owner-status', {cache:'no-store'}).then(r=>r.json()); } catch(e){}
+  if(!st){ box.textContent = 'Not available'; return; }
+  if(!st.configured){ box.innerHTML = 'Not set up yet. In Cloudflare, add a <b>secret</b> called <b>OWNER_PASSWORD</b> with the password you want, then deploy.'; return; }
+  if(st.unlocked){ box.innerHTML = '<span style="color:var(--good)">Owner view is ON</span> (it switches itself off after 12 hours). <button class="btn" id="ownerLock" style="margin-left:8px">Lock</button>';
+    document.getElementById('ownerLock').onclick = async ()=>{ await fetch('/api/owner-logout',{method:'POST'}); location.reload(); }; return; }
+  box.innerHTML = '<input type="password" id="ownerPw" placeholder="Owner password" style="max-width:240px"> <button class="btn" id="ownerGo">Unlock</button> <span id="ownerErr" style="color:var(--bad);margin-left:8px"></span>';
+  const go = async ()=>{ const r = await fetch('/api/owner-login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('ownerPw').value})});
+    if(r.ok) location.reload(); else document.getElementById('ownerErr').textContent = 'Wrong password.'; };
+  document.getElementById('ownerGo').onclick = go; document.getElementById('ownerPw').onkeydown = (e)=>{ if(e.key==='Enter') go(); };
 }
 async function logout(){ await fetch('/api/logout',{method:'POST'}); location.reload(); }
 
