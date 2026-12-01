@@ -674,7 +674,7 @@ async function loadRoster(){
   }
   html += data.days.map((d,i)=>{
     const dt = new Date(d.date+'T00:00:00Z').toLocaleDateString('en-AU',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
-    const people = (d.people||[]).map(p=>'<div class="whorow"><span>'+escHtml(p.name)+(cafe && p.section ? '<em style="color:var(--muted)">'+(p.section==='kitchen'?'kitchen':'front')+'</em>' : '')+(p.draft?'<em>draft</em>':'')+(p.estimated?'<em>estimated cost</em>':'')+'</span><span>'+fmtT(p.start)+' – '+fmtT(p.end)+' · '+(Math.round(p.hours*10)/10)+'h · '+m(p.cost)+'</span></div>').join('');
+    const people = (d.people||[]).map(p=>'<div class="whorow"><span>'+escHtml(p.name)+(cafe && p.section ? '<em style="color:var(--muted)">'+(p.section==='kitchen'?'kitchen':'front')+'</em>' : '')+(p.draft?'<em>draft</em>':'')+(p.estimated?'<em>estimated cost</em>':'')+'</span><span>'+fmtT(p.start)+' – '+fmtT(p.end)+' · '+(Math.round(p.hours*10)/10)+'h</span></div>').join('');
     const who = d.people && d.people.length ? ' <span style="color:var(--muted);font-size:12px">· '+d.people.length+(d.people.length===1?' shift':' shifts')+'</span>' : ' <span style="color:var(--muted);font-size:12px">· nobody rostered</span>';
     let cells, extra = '';
     if(cafe){
@@ -706,7 +706,7 @@ async function loadReportTab(){
     msg.style.color = 'var(--muted)'; msg.textContent = 'Building the report and sending it… this can take a minute.';
     try{
       const r = await fetch('/api/send-weekly-report?week='+sel.value, {method:'POST'}).then(x=>x.json());
-      if(r.ok){ msg.style.color = 'var(--good)'; msg.textContent = 'Sent to '+r.to.join(', ')+'. Check your inbox (and junk folder).'+(r.pdfNote ? ' ('+r.pdfNote+')' : ''); }
+      if(r.ok){ msg.style.color = 'var(--good)'; msg.textContent = 'Sent '+(r.emails||1)+' email'+((r.emails||1)===1?'':'s')+' to '+r.to.join(', ')+(r.sizesKB ? ' (sizes: '+r.sizesKB.join(' KB, ')+' KB; Gmail cuts off at about 100 KB)' : '')+'. Check your inbox (and junk folder).'+(r.pdfNote ? ' ('+r.pdfNote+')' : ''); }
       else { msg.style.color = 'var(--bad)'; msg.textContent = r.error || 'It did not send.'; }
     }catch(e){ msg.style.color = 'var(--bad)'; msg.textContent = 'It did not send.'; }
     loadReportTab();
@@ -1316,7 +1316,6 @@ function renderCards(data){
       targetLines.wagepct += '<div id="cardSplit" data-range="'+key+'">'+(CAFE_CARD[key] || '<div style="color:var(--muted);font-size:12px;margin-top:8px">Working out the split…</div>')+'</div>';
       setTimeout(fillCardSplit, 0);
     }
-    targetLines.wagepct += '<br><a href="#staffSection" style="color:inherit">See staff costs ↓</a>';
   }
   renderStaff(rb, revenue);
   if (!isNaN(cogsTarget) && cogsPct != null) {
