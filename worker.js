@@ -1767,9 +1767,13 @@ function b64encode(bytes) {
 // COGS % = the venue's cost of goods for both months ÷ its revenue (ex-GST) for both months.
 function cogsWindow(todayStr) {
   const [y, m, d] = todayStr.split('-').map(Number), back = d >= 18 ? 1 : 2, mk = (off) => { let mm = m - off, yy = y; while (mm < 1) { mm += 12; yy--; } return { y: yy, m: mm }; };
-  const months = [mk(back + 1), mk(back)], nm = (o) => new Date(Date.UTC(o.y, o.m - 1, 1)).toLocaleDateString('en-AU', { month: 'short', timeZone: 'UTC' });
+  const months = [mk(back + 1), mk(back)], nm = monthShort;
   return { months, label: nm(months[0]) + ' + ' + nm(months[1]) + ' average' };
 }
+const monthShort = (o) => new Date(Date.UTC(o.y, o.m - 1, 1)).toLocaleDateString('en-AU', { month: 'short', timeZone: 'UTC' }).replace('Sept', 'Sep');
+// The cafe's sales in the dashboard only begin when the Bepoz emails started, so a month that began before that has only part of its
+// sales and would make the cost of goods % look far too high. Such months are left out until there are enough complete ones.
+const POS_DATA_START = { guncotton: '2026-09-25' };
 const pad2 = (n) => String(n).padStart(2, '0');
 const cogsKey = (venue, o) => 'cogsm1:' + venue + ':' + o.y + '-' + pad2(o.m);
 async function cogsMonth(env, venue, o, ids) {
@@ -1783,8 +1787,11 @@ async function cogsMonth(env, venue, o, ids) {
   });
 }
 async function rollingCogs(env, venue, ids) {
-  const w = cogsWindow(toBrisbane(new Date()).dateStr), got = []; let computed = false;
+  const w0 = cogsWindow(toBrisbane(new Date()).dateStr), got = []; let computed = false;
   if ((VENUE_TRACKING_OPTIONS[venue] || []).length && !ids) throw new Error('the Location tags in Xero could not be read');
+  const start = POS_DATA_START[venue], usable = w0.months.filter((o) => !start || (o.y + '-' + pad2(o.m) + '-01') >= start), skipped = w0.months.filter((o) => !usable.includes(o));
+  if (!usable.length) throw new Error('there is no complete month of ' + venue + ' sales to use yet (' + w0.label + ')');
+  const w = { months: usable, label: skipped.length ? monthShort(usable[0]) + ' only (' + skipped.map(monthShort).join(' + ') + ' sales weren\'t fully recorded)' : w0.label };
   for (const o of w.months) {
     let hit = MEMO.get(cogsKey(venue, o)); hit = hit && Date.now() < hit.exp ? hit.v : null;
     if (!hit) { try { const raw = await env.TOKENS.get(cogsKey(venue, o)); hit = raw ? JSON.parse(raw) : null; } catch (e) {} }
@@ -1792,7 +1799,7 @@ async function rollingCogs(env, venue, ids) {
     got.push(hit);
   }
   const cogs = got.reduce((a, x) => a + x.cogs, 0), rev = got.reduce((a, x) => a + x.revenue, 0);
-  return { pct: rev > 0 ? cogs / rev * 100 : null, cogs, revenue: rev, from: got[0].from, to: got[1].to, label: w.label };
+  return { pct: rev > 0 ? cogs / rev * 100 : null, cogs, revenue: rev, from: got[0].from, to: got[got.length - 1].to, label: w.label };
 }
 async function apiMetrics(env, url) {
   const cur = url.searchParams.get('cur'); const prev = url.searchParams.get('prev'); const yoy = url.searchParams.get('yoy');
