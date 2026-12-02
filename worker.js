@@ -1753,6 +1753,37 @@ function b64encode(bytes) {
   return btoa(s);
 }
 
+// ---- Cost of goods %: the average of the last two finished months, switching on the 18th ----
+// Xero's costs for a month aren't settled until bills are in and reconciled, so the figure only moves on the 18th: from the 18th
+// it uses the two previous months (on 30 Nov: Sep + Oct); before the 18th it uses the two months before those (on 10 Nov: Aug + Sep).
+// COGS % = the venue's cost of goods for both months ÷ its revenue (ex-GST) for both months.
+function cogsWindow(todayStr) {
+  const [y, m, d] = todayStr.split('-').map(Number), back = d >= 18 ? 1 : 2, mk = (off) => { let mm = m - off, yy = y; while (mm < 1) { mm += 12; yy--; } return { y: yy, m: mm }; };
+  const months = [mk(back + 1), mk(back)], nm = (o) => new Date(Date.UTC(o.y, o.m - 1, 1)).toLocaleDateString('en-AU', { month: 'short', timeZone: 'UTC' });
+  return { months, label: nm(months[0]) + ' + ' + nm(months[1]) + ' average' };
+}
+const pad2 = (n) => String(n).padStart(2, '0');
+const cogsKey = (venue, o) => 'cogsm1:' + venue + ':' + o.y + '-' + pad2(o.m);
+async function cogsMonth(env, venue, o, ids) {
+  return cached(env, cogsKey(venue, o), 40 * 86400, async () => {
+    const from = o.y + '-' + pad2(o.m) + '-01', to = o.y + '-' + pad2(o.m) + '-' + pad2(new Date(Date.UTC(o.y, o.m, 0)).getUTCDate());
+    const r = await slot(env, from, to, ids, venue, { left: 40 });
+    if (!r.accounting || r.accounting.xeroFailed || r.accounting.cogs == null) throw new Error('Xero did not answer');
+    if (!(r.accounting.revenue > 0) || (r.pos && r.pos.pending)) throw new Error('still loading');
+    return { cogs: r.accounting.cogs, revenue: r.accounting.revenue, from, to };
+  });
+}
+async function rollingCogs(env, venue, ids) {
+  const w = cogsWindow(toBrisbane(new Date()).dateStr), got = []; let computed = false;
+  for (const o of w.months) {
+    let hit = MEMO.get(cogsKey(venue, o)); hit = hit && Date.now() < hit.exp ? hit.v : null;
+    if (!hit) { try { const raw = await env.TOKENS.get(cogsKey(venue, o)); hit = raw ? JSON.parse(raw) : null; } catch (e) {} }
+    if (!hit) { if (computed) return { loading: true, label: w.label }; hit = await cogsMonth(env, venue, o, ids); computed = true; }   // one new month per request keeps each request light
+    got.push(hit);
+  }
+  const cogs = got.reduce((a, x) => a + x.cogs, 0), rev = got.reduce((a, x) => a + x.revenue, 0);
+  return { pct: rev > 0 ? cogs / rev * 100 : null, cogs, revenue: rev, from: got[0].from, to: got[1].to, label: w.label };
+}
 async function apiMetrics(env, url) {
   const cur = url.searchParams.get('cur'); const prev = url.searchParams.get('prev'); const yoy = url.searchParams.get('yoy');
   const venue = url.searchParams.get('venue'); // 'guncotton' | 'doughgirlz' | null (combined, whole business)
@@ -1767,6 +1798,7 @@ async function apiMetrics(env, url) {
     catch (e) { trackingError = String(e && e.message || e); }
   }
 
+  const cogsP = venue ? rollingCogs(env, venue, trackingIdsList).catch(() => null) : Promise.resolve(null);
   const [accStatus, posStatus, rosterStatus] = await Promise.all([accountingStatus(env), squareStatus(env), roublerStatus(env)]);
   const periods = {};
   const budget = { left: 10 };
@@ -1778,6 +1810,7 @@ async function apiMetrics(env, url) {
   return json({
     generatedAt: new Date().toISOString(),
     venue: venue || 'combined',
+    cogsRolling: await cogsP,
     trackingError,
     sources: {
       accounting: accStatus,
@@ -1858,10 +1891,11 @@ async function buildWeekReport(env, weekStart) {
     const pRevEx = prev.accounting ? prev.accounting.revenue : null, pIncl = pRevEx != null ? pRevEx * 1.1 : null;
     const kd = days.filter((d) => d.kitchenSales != null), ks = kd.reduce((a, d) => a + d.kitchenSales, 0), ksales = kd.reduce((a, d) => a + d.sales, 0);
     const wages = wv ? wv.wages : null;
-    const week = { revenue: revenueIncl, prevRevenue: pIncl, count: cur.pos ? cur.pos.count : sum((d) => d.count), prevCount: prev.pos ? prev.pos.count : null,
+    const rollC = await rollingCogs(env, venue, ids).catch(() => null);
+    const week = { cogsLabel: rollC && rollC.pct != null ? rollC.label : null, revenue: revenueIncl, prevRevenue: pIncl, count: cur.pos ? cur.pos.count : sum((d) => d.count), prevCount: prev.pos ? prev.pos.count : null,
       wages, hours: wv ? wv.hours : null, wagePct: wages != null && revenueIncl ? wages / revenueIncl : null, prevWages: pwv ? pwv.wages : null,
       prevWagePct: pwv && pIncl ? pwv.wages / pIncl : null,
-      cogs: cur.accounting && cur.accounting.cogs != null ? cur.accounting.cogs : null, cogsPct: cur.accounting && cur.accounting.cogs != null && revenueEx ? cur.accounting.cogs / revenueEx : null,
+      cogs: cur.accounting && cur.accounting.cogs != null ? cur.accounting.cogs : null, cogsPct: rollC && rollC.pct != null ? rollC.pct / 100 : (cur.accounting && cur.accounting.cogs != null && revenueEx ? cur.accounting.cogs / revenueEx : null),
       fohPct: venue === 'guncotton' && (ksales - ks) > 0 ? kd.reduce((a, d) => a + d.foh, 0) / (ksales - ks) : null, kitchenPct: venue === 'guncotton' && ks > 0 ? kd.reduce((a, d) => a + d.kitchenWages, 0) / ks : null, kitchenSales: venue === 'guncotton' ? ks : null,
       fohWages: wv && wv.sections ? wv.sections.foh.wages : null, kitchenWages: wv && wv.sections ? wv.sections.kitchen.wages : null,
       fohHours: wv && wv.sections ? wv.sections.foh.hours : null, kitchenHours: wv && wv.sections ? wv.sections.kitchen.hours : null };
@@ -1955,7 +1989,7 @@ function rVenueSummary(v, t, pageBreak) {
   ]);
   h += rKpis([
     { label: 'Wages (incl. super & leave)', value: rMoney(w.wages), sub: cafe && w.fohHours != null ? 'Front of house ' + Math.round(w.fohHours) + ' hrs · Kitchen ' + Math.round(w.kitchenHours) + ' hrs' : (w.hours != null ? Math.round(w.hours) + ' hours' : '') },
-    { label: 'Cost of goods %', value: rPct(w.cogsPct), sub: v.xeroOk ? '' : 'Xero not available' },
+    { label: 'Cost of goods %', value: rPct(w.cogsPct), sub: w.cogsLabel ? w.cogsLabel : (v.xeroOk ? 'this week only' : 'Xero not available') },
     cafe ? { label: 'Front of house %', value: rPct(w.fohPct), sub: 'vs sales without kitchen food' } : { label: 'Sales goals', value: v.goals && v.goals.goal ? Math.round(v.goals.total / v.goals.goal * 100) + '%' : '–', sub: 'of the weekly goal' },
     cafe ? { label: 'Kitchen %', value: rPct(w.kitchenPct), sub: 'vs kitchen food sales ' + rMoney(w.kitchenSales) } : { label: 'Discounts given', value: rMoney(v.discounts.reduce((a, d) => a + d.amount, 0)), sub: '' }
   ]);
@@ -2489,7 +2523,7 @@ export default {
     if (path === '/report') {
       if (!loggedIn) return Response.redirect(url.origin + '/', 302);
       const wk = url.searchParams.get('week'), week = /^\d{4}-\d{2}-\d{2}$/.test(wk || '') ? mondayOf(wk) : lastWeekStart();
-      try { const data = await cached(env, 'rptdata1:' + week, 600, () => buildWeekReport(env, week)); return htmlResponse(renderWeekReportHtml(data, { full: true, printBar: true })); }
+      try { const data = await cached(env, 'rptdata2:' + week, 600, () => buildWeekReport(env, week)); return htmlResponse(renderWeekReportHtml(data, { full: true, printBar: true })); }
       catch (e) { return htmlResponse('<p style="font-family:Arial">The report could not be built: ' + rEsc(String(e && e.message || e)) + '</p>'); }
     }
     if (path === '/api/send-weekly-report' && request.method === 'POST') {
