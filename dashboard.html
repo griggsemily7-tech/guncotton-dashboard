@@ -1282,7 +1282,7 @@ function renderCards(data){
     count: count==null?null:count.toLocaleString(),
     acs: acs===null?null:(acs==='—'?'—':fmtMoney(acs)),
     // Cost of goods as a % of revenue (both ex-GST), like Wage %.
-    cogs: (data.cogsRolling && data.cogsRolling.pct!=null) ? fmtPct(data.cogsRolling.pct/100) : (data.cogsRolling && data.cogsRolling.loading) ? '…' : ((cogs==null || !revenue) ? null : fmtPct(cogs/revenue)),
+    cogs: (data.cogsRolling && data.cogsRolling.pct!=null) ? fmtPct(data.cogsRolling.pct/100) : (data.cogsRolling && data.cogsRolling.loading) ? '…' : ((cogs==null || !revenue || document.getElementById('period').value==='today') ? (data.cogsRolling && data.cogsRolling.error ? '—' : null) : fmtPct(cogs/revenue)),
     wagepct: wagepct==null?null:fmtPct(wagepct),
     overheads: overheads==null?null:fmtMoney(overheads),
     profit: profit==null?null:fmtMoney(profit)
@@ -1293,8 +1293,8 @@ function renderCards(data){
   const profitTarget = parseFloat((localStorage.getItem('vd_profittarget')||'').replace(/[^0-9.]/g,''));
   const rc = data.cogsRolling && data.cogsRolling.pct!=null ? data.cogsRolling : null;
   // Cost of goods % is the average of the last two finished months (it changes on the 18th), the same for every period you pick.
-  const rcLoading = !!(data.cogsRolling && data.cogsRolling.loading);
-  const cogsPct = rc ? rc.pct : (rcLoading ? null : ((cogs!=null && revenue) ? (cogs/revenue*100) : null));
+  const rcLoading = !!(data.cogsRolling && data.cogsRolling.loading), rcErr = (data.cogsRolling && data.cogsRolling.error) || null;
+  const cogsPct = rc ? rc.pct : (rcLoading ? null : ((cogs!=null && revenue && document.getElementById('period').value!=='today') ? (cogs/revenue*100) : null));
   const profitPct = (profit!=null && revenue) ? (profit/revenue*100) : null;
   const cls = {};
   if (profit != null && profit < 0) cls.profit = 'alert';
@@ -1327,6 +1327,7 @@ function renderCards(data){
   renderStaff(rb, revenue);
   if (rc) targetLines.cogs = rc.label+' · updates on the 18th';
   else if (rcLoading) targetLines.cogs = 'Working out '+data.cogsRolling.label+'… (this fills in by itself)';
+  else if (rcErr) targetLines.cogs = 'Couldn\'t work out the '+data.cogsRolling.label+': '+escHtml(rcErr)+(cogsPct != null ? '<br>Showing this period only.' : '');
   else if (cogsPct != null) targetLines.cogs = 'This period only (the two-month average isn\'t available)';
   if (!isNaN(cogsTarget) && cogsPct != null) {
     const diff = cogsPct - cogsTarget;
@@ -1359,7 +1360,7 @@ function renderCards(data){
         '<div class="desc">'+(()=>{ const e = data.roubler && data.roubler.error ? String(data.roubler.error) : '';
           if(/invalid_grant/.test(e)) return 'The saved Roubler login has expired – a new login is needed.';
           return e ? 'Roubler said: '+escHtml(e.slice(0,140)) : 'No answer yet – this fills in by itself.'; })()+'</div></div>') +
-      (rc || (data.cogsRolling && data.cogsRolling.loading) ? METRICS.filter(m=>m.key==='cogs').map(card).join('') : '<div style=\"grid-column:1/-1;color:var(--muted);font-size:13px;padding:2px\">Cost of goods comes from Xero, so it shows in the week and month views.</div>')
+      (rc || (data.cogsRolling && (data.cogsRolling.loading || data.cogsRolling.error)) ? METRICS.filter(m=>m.key==='cogs').map(card).join('') : '<div style=\"grid-column:1/-1;color:var(--muted);font-size:13px;padding:2px\">Cost of goods comes from Xero, so it shows in the week and month views.</div>')
     : METRICS.filter(m=>!m.primary).map(card).join('');
   document.getElementById('cards').innerHTML = primaryHtml + secondaryHtml;
 }
