@@ -1600,6 +1600,7 @@ async function accountingStatus(env) {
   const t = await getTokens(env, 'accounting');
   if (!t) return { configured: true, connected: false };
   try {
+    await xeroRefresh(env);   // actually test the login (it returns the saved one if it's still fresh), so "Connected" is true
     const tenantId = await xeroTenantId(env);
     const cur = await getTokens(env, 'accounting');
     const sandbox = (cur.tenant_name || '').toLowerCase().includes('demo company');
