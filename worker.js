@@ -1768,13 +1768,15 @@ async function cogsMonth(env, venue, o, ids) {
   return cached(env, cogsKey(venue, o), 40 * 86400, async () => {
     const from = o.y + '-' + pad2(o.m) + '-01', to = o.y + '-' + pad2(o.m) + '-' + pad2(new Date(Date.UTC(o.y, o.m, 0)).getUTCDate());
     const r = await slot(env, from, to, ids, venue, { left: 40 });
-    if (!r.accounting || r.accounting.xeroFailed || r.accounting.cogs == null) throw new Error('Xero did not answer');
-    if (!(r.accounting.revenue > 0) || (r.pos && r.pos.pending)) throw new Error('still loading');
+    if (!r.accounting || r.accounting.xeroFailed || r.accounting.cogs == null) throw new Error('Xero did not answer' + (r.accountingError ? ' (' + String(r.accountingError).slice(0, 80) + ')' : ''));
+    if (!(r.accounting.revenue > 0)) throw new Error('no sales found for ' + from.slice(0, 7));
+    if (r.pos && r.pos.pending) throw new Error('sales for ' + from.slice(0, 7) + ' are still loading');
     return { cogs: r.accounting.cogs, revenue: r.accounting.revenue, from, to };
   });
 }
 async function rollingCogs(env, venue, ids) {
   const w = cogsWindow(toBrisbane(new Date()).dateStr), got = []; let computed = false;
+  if ((VENUE_TRACKING_OPTIONS[venue] || []).length && !ids) throw new Error('the Location tags in Xero could not be read');
   for (const o of w.months) {
     let hit = MEMO.get(cogsKey(venue, o)); hit = hit && Date.now() < hit.exp ? hit.v : null;
     if (!hit) { try { const raw = await env.TOKENS.get(cogsKey(venue, o)); hit = raw ? JSON.parse(raw) : null; } catch (e) {} }
@@ -1798,7 +1800,7 @@ async function apiMetrics(env, url) {
     catch (e) { trackingError = String(e && e.message || e); }
   }
 
-  const cogsP = venue ? rollingCogs(env, venue, trackingIdsList).catch(() => null) : Promise.resolve(null);
+  const cogsP = venue ? rollingCogs(env, venue, trackingIdsList).catch((e) => ({ error: String(e && e.message || e).slice(0, 160), label: cogsWindow(toBrisbane(new Date()).dateStr).label })) : Promise.resolve(null);
   const [accStatus, posStatus, rosterStatus] = await Promise.all([accountingStatus(env), squareStatus(env), roublerStatus(env)]);
   const periods = {};
   const budget = { left: 10 };
@@ -2537,6 +2539,19 @@ export default {
       let last = null; try { last = JSON.parse(await env.TOKENS.get('report:last') || 'null'); } catch (e) {}
       return json({ emailKeySet: !!emailMethod(env), emailMethod: emailMethod(env), recipients: String(env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean), from: env.REPORT_FROM || 'Gun Cotton Dashboard <onboarding@resend.dev>',
         linkInEmail: !!env.PUBLIC_URL, pdfSetUp: !!(env.CF_ACCOUNT_ID && env.CF_API_TOKEN), defaultWeek: lastWeekStart(), schedule: 'every Monday at 6:00am Brisbane time (set in wrangler.toml)', lastSend: last });
+    }
+    if (path === '/api/cogs-check') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton', w = cogsWindow(toBrisbane(new Date()).dateStr), out = { venue, window: w.label, months: [] };
+      try {
+        let ids = null; try { ids = await Promise.all((VENUE_TRACKING_OPTIONS[venue] || []).map((n) => getTrackingIds(env, 'Location', n))); } catch (e) { out.trackingError = String(e && e.message || e).slice(0, 160); }
+        for (const o of w.months) {
+          let stored = null; try { const raw = await env.TOKENS.get(cogsKey(venue, o)); stored = raw ? JSON.parse(raw) : null; } catch (e) {}
+          out.months.push({ month: o.y + '-' + pad2(o.m), remembered: !!stored, cogs: stored ? Math.round(stored.cogs) : null, revenueExGst: stored ? Math.round(stored.revenue) : null });
+        }
+        out.result = await rollingCogs(env, venue, ids);
+      } catch (e) { out.error = String(e && e.message || e).slice(0, 200); }
+      return json(out);
     }
     if (path === '/api/roster-forecast') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
