@@ -339,22 +339,29 @@ async function roublerStatus(env) {
   });
 }
 
+// Xero swaps its refresh token for a new one each time it's used, so two requests refreshing at once can knock each other out.
+// Only one refresh runs at a time in this server; everything else waits for its answer.
+let XERO_REFRESHING = null;
 async function xeroRefresh(env) {
   const t = await getTokens(env, 'accounting');
   if (!t || !t.access_token) { const e = new Error('no tokens'); e.status = 401; throw e; }
   if (t.expires_at && Date.now() < t.expires_at - 60000) return t.access_token;
   if (!t.refresh_token) { const e = new Error('cannot refresh'); e.status = 401; throw e; }
-  const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: t.refresh_token });
-  const res = await fetch(XERO.tokenUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Authorization': 'Basic ' + btoa((env.ACCOUNTING_CLIENT_ID || '') + ':' + (env.ACCOUNTING_CLIENT_SECRET || '')) },
-    body: body.toString()
-  });
-  if (!res.ok) { const e = new Error('refresh failed'); e.status = 401; throw e; }
-  const fresh = await res.json();
-  const updated = { ...t, access_token: fresh.access_token, refresh_token: fresh.refresh_token || t.refresh_token, expires_at: Date.now() + ((fresh.expires_in || 1800) * 1000) };
-  await saveTokens(env, 'accounting', updated);
-  return updated.access_token;
+  if (XERO_REFRESHING) return XERO_REFRESHING;
+  XERO_REFRESHING = (async () => {
+    const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: t.refresh_token });
+    const res = await fetch(XERO.tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Authorization': 'Basic ' + btoa((env.ACCOUNTING_CLIENT_ID || '') + ':' + (env.ACCOUNTING_CLIENT_SECRET || '')) },
+      body: body.toString()
+    });
+    if (!res.ok) { const txt = await res.text().catch(() => ''); const e = new Error('refresh failed (' + res.status + (/invalid_grant/.test(txt) ? ', the Xero connection has expired: reconnect it' : '') + ')'); e.status = 401; throw e; }
+    const fresh = await res.json();
+    const updated = { ...t, access_token: fresh.access_token, refresh_token: fresh.refresh_token || t.refresh_token, expires_at: Date.now() + ((fresh.expires_in || 1800) * 1000) };
+    await saveTokens(env, 'accounting', updated);
+    return updated.access_token;
+  })().finally(() => { XERO_REFRESHING = null; });
+  return XERO_REFRESHING;
 }
 
 async function xeroTenantId(env) {
