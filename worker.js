@@ -2531,6 +2531,52 @@ export default {
         return json({ payRelated: fields.filter((f) => /pay|rate|hist|effect|version|wage|salar|award|level|commenc/i.test(f)), allFieldCount: fields.length });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
     }
+    // Read-only (owner view): can Roubler tell us start dates, birthdays and real clock-in times? Used to plan
+    // performance-review and birthday reminder emails. Shows field names plus a few examples with first names only.
+    if (path === '/api/roubler-people-check') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!owner) return ownerOnly();
+      const out = {};
+      try {
+        const token = await roublerRefresh(env);
+        const typeStr = (t) => !t ? '?' : t.kind === 'NON_NULL' ? typeStr(t.ofType) + '!' : t.kind === 'LIST' ? '[' + typeStr(t.ofType) + ']' : t.name;
+        const leaf = (t) => !t ? null : (t.ofType ? leaf(t.ofType) : t);
+        const fieldsOf = async (name) => {
+          const d = await roublerGraphQL(env, { operationName: 'T', query: 'query T($n: String!) { __type(name: $n) { fields { name args { name } type { name kind ofType { name kind ofType { name kind ofType { name kind } } } } } } }' }, { n: name }, token);
+          return (d && d.data && d.data.__type && d.data.__type.fields) || [];
+        };
+        const rx = /start|commenc|hire|employ|join|anniver|probat|review|gender|sex|birth|dob|email|phone|termin|finish|end|active|status|archiv|location|first|preferred|name/i;
+        const empF = await fieldsOf('Employee'), perF = await fieldsOf('Person');
+        out.employeeFields = empF.filter((f) => rx.test(f.name)).map((f) => f.name + ': ' + typeStr(f.type));
+        out.personFields = perF.filter((f) => rx.test(f.name)).map((f) => f.name + ': ' + typeStr(f.type));
+        const scalars = (fs, skip) => fs.filter((f) => rx.test(f.name) && !(f.args || []).length && !/name$/i.test(f.name) && /SCALAR|ENUM/.test((leaf(f.type) || {}).kind || '') && !(skip || []).includes(f.name)).map((f) => f.name);
+        const eS = scalars(empF), pS = scalars(perF, ['email', 'phone', 'mobile', 'mobilePhone', 'homePhone']);
+        const q = 'query S { employees { id fullName ' + eS.join(' ') + ' location { name } position { name } person { ' + (pS.length ? pS.join(' ') : 'dateOfBirth') + ' } } }';
+        let emps = [];
+        try { const d = await roublerGraphQL(env, { operationName: 'S', query: q }, {}, token); emps = (d && d.data && d.data.employees) || []; if (d && d.errors) out.sampleErrors = d.errors.slice(0, 3).map((e) => e.message); }
+        catch (e) { out.sampleError = String(e && e.message || e).slice(0, 300); }
+        out.employeeCount = emps.length;
+        const filled = {}; emps.forEach((e) => { [...eS.map((k) => [k, e[k]]), ...pS.map((k) => ['person.' + k, e.person && e.person[k]])].forEach(([k, v]) => { if (v !== null && v !== undefined && v !== '') filled[k] = (filled[k] || 0) + 1; }); });
+        out.howManyHaveEachField = filled;
+        out.examples = emps.slice(0, 4).map((e) => { const x = { firstName: String(e.fullName || '').split(' ')[0], location: e.location && e.location.name, position: e.position && e.position.name }; eS.forEach((k) => { x[k] = e[k]; }); pS.forEach((k) => { x['person.' + k] = e.person && e.person[k]; }); return x; });
+        // Punctuality: compare real clock-ins with rostered start times over the last 14 days.
+        const endD = new Date(), startD = new Date(Date.now() - 14 * 86400000);
+        const [cl, sh] = await Promise.all([
+          roublerGraphQL(env, { operationName: 'Cl', query: 'query Cl($s: DateTime, $e: DateTime) { clocks(startTime: $s, endTime: $e) { clockStatus employeeId timeServer } }' }, { s: startD.toISOString(), e: endD.toISOString() }, token).catch((e) => ({ err: String(e && e.message || e) })),
+          roublerGraphQL(env, { operationName: 'Sh', query: 'query Sh($s: DateTime!, $e: DateTime!) { shifts(startTime: $s, endTime: $e) { startTime employee { id fullName } } }' }, { s: startD.toISOString(), e: endD.toISOString() }, token).catch((e) => ({ err: String(e && e.message || e) }))
+        ]);
+        const clocks = (cl && cl.data && cl.data.clocks) || [], shifts = (sh && sh.data && sh.data.shifts) || [];
+        out.clocks14d = { count: clocks.length, statuses: [...new Set(clocks.map((c) => c.clockStatus))], error: cl.err || (cl.errors && cl.errors[0] && cl.errors[0].message) || null };
+        out.shifts14d = { count: shifts.length, error: sh.err || (sh.errors && sh.errors[0] && sh.errors[0].message) || null };
+        const ins = clocks.filter((c) => /in|start|on/i.test(String(c.clockStatus)) && !/out|break/i.test(String(c.clockStatus)));
+        const pairs = [];
+        shifts.forEach((s) => { const id = s.employee && s.employee.id, st = Date.parse(s.startTime); if (!id || !st) return;
+          let best = null; ins.forEach((c) => { if (String(c.employeeId) !== String(id)) return; const d = (Date.parse(c.timeServer) - st) / 60000; if (Math.abs(d) <= 120 && (best === null || Math.abs(d) < Math.abs(best))) best = d; });
+          if (best !== null) pairs.push({ who: String(s.employee.fullName || '').split(' ')[0], minutesVsRoster: Math.round(best) }); });
+        out.punctuality = { shiftsMatchedToAClockIn: pairs.length + ' of ' + shifts.length, examples: pairs.slice(0, 8), note: 'negative = clocked in early, positive = late' };
+        return json(out);
+      } catch (e) { out.error = String(e && e.message || e).slice(0, 300); return json(out); }
+    }
     // Read-only: does Roubler's API offer leave / absence information? Lists any queries about it and their fields.
     if (path === '/api/roubler-leave-check') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
