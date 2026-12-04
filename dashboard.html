@@ -71,6 +71,8 @@
   .dnote{color:var(--muted);font-size:13px;padding:6px 0}
   .dhead{color:var(--muted);font-size:12px;padding:4px 0 6px}
   .crow{cursor:pointer}
+  .cogsT{width:100%;border-collapse:collapse;font-size:13px}.cogsT td{padding:5px 4px;border-bottom:1px solid rgba(255,255,255,.07)}
+  .mcard[data-cogs]:hover{background:rgba(255,255,255,.07)}
   .hchart{display:flex;align-items:flex-end;gap:5px;height:150px;margin:8px 0 2px;padding:0 4px}
   .hbar{flex:1;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center}
   .hfill{width:100%;max-width:46px;background:rgba(59,130,246,.55);border-radius:3px 3px 0 0;min-height:1px}
@@ -724,6 +726,37 @@ async function loadReportTab(){
   } else st.textContent = '';
 }
 
+// Cost of goods %: tap the card to see exactly how the figure was worked out.
+function showCogsBreakdown(){
+  const rc = window.LAST_COGS; if(!rc || !rc.months) return;
+  const m = (n)=> '$'+Math.round(n).toLocaleString(), pc = (x)=> x==null ? '–' : x.toFixed(1)+'%';
+  const rows = rc.months.map(x=>'<tr><td>'+escHtml(x.name)+'</td><td style="text-align:right">'+m(x.cogs)+'</td><td style="text-align:right">'+m(x.revenue)+'</td><td style="text-align:right"><b>'+pc(x.pct)+'</b></td></tr>').join('');
+  const lines = rc.months.map(x=>{
+    const tot = x.cogs || 1;
+    const l = x.lines.map(z=>'<tr><td>'+escHtml(z.label)+'</td><td style="text-align:right">'+m(z.amount)+'</td><td style="text-align:right;color:var(--muted)">'+(z.amount/tot*100).toFixed(0)+'%</td></tr>').join('')+(x.moreLines ? '<tr><td style="color:var(--muted)">Other smaller accounts</td><td style="text-align:right">'+m(x.moreLines)+'</td><td></td></tr>' : '');
+    return '<details style="margin:6px 0"><summary style="cursor:pointer">What made up '+escHtml(x.name)+'\'s '+m(x.cogs)+' of cost</summary><table class="cogsT">'+(l || '<tr><td style="color:var(--muted)">No account detail available</td></tr>')+'</table></details>';
+  }).join('');
+  const skipped = (rc.skipped||[]).map(x=>'<div style="margin-top:8px;color:var(--warn)"><b>'+escHtml(x.name)+' left out:</b> '+escHtml(x.reason)+'.</div>').join('');
+  const tags = (rc.tags||[]).length ? (rc.tags.length===1 ? 'the Location <b>'+escHtml(rc.tags[0])+'</b>' : 'the Locations <b>'+rc.tags.map(escHtml).join(' + ')+'</b>') : 'all Locations';
+  let box = document.getElementById('cogsModal');
+  if(!box){ box = document.createElement('div'); box.id = 'cogsModal'; document.body.appendChild(box); }
+  box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px';
+  box.innerHTML = '<div style="background:var(--card);border-radius:14px;max-width:640px;width:100%;padding:20px 22px;box-shadow:0 10px 40px rgba(0,0,0,.5)">'+
+    '<div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)">Cost of goods %</div><button id="cogsX" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer">×</button></div>'+
+    '<div style="font-size:34px;font-weight:700;margin:2px 0">'+pc(rc.pct)+'</div><div style="color:var(--muted);margin-bottom:10px">'+escHtml(rc.label)+'</div>'+
+    '<div style="margin-bottom:12px"><b>'+m(rc.cogs)+'</b> cost of goods ÷ <b>'+m(rc.revenue)+'</b> revenue (before GST) = <b>'+pc(rc.pct)+'</b>'+(rc.months.length>1 ? '<br><span style="color:var(--muted);font-size:13px">Both months are added together first, so a busier month counts for more.</span>' : '')+'</div>'+
+    '<table class="cogsT"><tr style="color:var(--muted);font-size:11px;text-transform:uppercase"><td>Month</td><td style="text-align:right">Cost of goods</td><td style="text-align:right">Revenue</td><td style="text-align:right">%</td></tr>'+rows+'</table>'+
+    '<div style="margin-top:12px">'+lines+'</div>'+skipped+
+    '<div style="margin-top:14px;color:var(--muted);font-size:13px;line-height:1.6"><b style="color:var(--text,#e5e7eb)">Where the numbers come from</b><br>'+
+    '• <b>Cost of goods</b> is the Cost of Sales section of Xero\'s Profit &amp; Loss, counting only items tagged with '+tags+'. Anything without a Location tag isn\'t counted.<br>'+
+    '• <b>Revenue</b> is the till\'s sales before GST (not Xero\'s).<br>'+
+    '• It uses the last two <b>finished</b> months and only changes on the <b>18th</b>, once the books are up to date. It\'s the same figure whichever period you look at.</div></div>';
+  const close = ()=>{ box.style.display = 'none'; };
+  box.onclick = (e)=>{ if(e.target===box) close(); }; document.getElementById('cogsX').onclick = close;
+}
+document.addEventListener('click', (e)=>{ if(e.target.closest('[data-cogs]')) showCogsBreakdown(); });
+document.addEventListener('keydown', (e)=>{ if(e.key==='Escape'){ const b = document.getElementById('cogsModal'); if(b) b.style.display = 'none'; } });
+
 async function loadDrill(row){
   const key = drillKey(row), box = row.nextElementSibling;
   const cachedRec = drillCache[key];
@@ -1325,7 +1358,8 @@ function renderCards(data){
     if (rb.people && rb.people.length) targetLines.wagepct += '<br><a href="#staffSection" style="color:inherit">See staff costs ↓</a>';
   }
   renderStaff(rb, revenue);
-  if (rc) targetLines.cogs = rc.label+' · updates on the 18th';
+  window.LAST_COGS = rc || null;
+  if (rc) targetLines.cogs = rc.label+' · updates on the 18th'+(rc.months ? '<br><span style="text-decoration:underline dotted">Tap to see how it\'s worked out</span>' : '');
   else if (rcLoading) targetLines.cogs = 'Working out '+data.cogsRolling.label+'… (this fills in by itself)';
   else if (rcErr) targetLines.cogs = 'Couldn\'t work out the '+data.cogsRolling.label+': '+escHtml(rcErr)+(cogsPct != null ? '<br>Showing this period only.' : '');
   else if (cogsPct != null) targetLines.cogs = 'This period only (the two-month average isn\'t available)';
@@ -1345,7 +1379,8 @@ function renderCards(data){
     const src = srcName ? '<span class="src">'+srcName+'</span>' : '';
     const badge = badges[m.key] ? '<div class="delta">'+badges[m.key]+'</div>' : '';
     const note = targetLines[m.key] ? '<div class="desc">'+targetLines[m.key]+'</div>' : '';
-    return '<div class="mcard '+(m.primary?'big':'small')+'"><div class="label">'+m.label+src+'</div>'+
+    const tap = (m.key==='cogs' && rc && rc.months) ? ' data-cogs="1" style="cursor:pointer" title="Tap to see how this is worked out"' : '';
+    return '<div class="mcard '+(m.primary?'big':'small')+'"'+tap+'><div class="label">'+m.label+src+'</div>'+
       (v==null ? '<div class="value notconfigured">Not configured</div>' : '<div class="value'+cssClass+'">'+v+'</div>')+
       badge+note+'</div>';
   };
