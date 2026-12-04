@@ -419,7 +419,7 @@ async function xeroPL(env, from, to, trackingIds) {
   const wagesSuper = sum(wageRows);
   const opexTotal = sum(acc.opex);
   const overheads = opexTotal - wagesSuper;
-  return { revenue, cogs, wagesSuper, overheads, wageLabels: wageRows.map((r) => r.label) };
+  return { revenue, cogs, wagesSuper, overheads, wageLabels: wageRows.map((r) => r.label), cogsLines: acc.cogs.map((r) => ({ label: r.label, amount: r.amount })) };
 }
 
 // Venues map to one or more options on Xero's existing "Location" tracking category — Xero can't
@@ -428,13 +428,16 @@ const VENUE_TRACKING_OPTIONS = { guncotton: ['Cafe'], doughgirlz: ['Dough Girlz'
 async function xeroPLCombined(env, from, to, trackingIdsList) {
   if (!trackingIdsList || !trackingIdsList.length) return xeroPL(env, from, to, null);
   const parts = await Promise.all(trackingIdsList.map((ids) => xeroPL(env, from, to, ids)));
-  return parts.reduce((a, p) => ({
+  const merged = parts.reduce((a, p) => ({
     revenue: a.revenue + p.revenue,
     cogs: a.cogs + p.cogs,
     wagesSuper: a.wagesSuper + p.wagesSuper,
     overheads: a.overheads + p.overheads,
-    wageLabels: [...a.wageLabels, ...p.wageLabels]
-  }), { revenue: 0, cogs: 0, wagesSuper: 0, overheads: 0, wageLabels: [] });
+    wageLabels: [...a.wageLabels, ...p.wageLabels],
+    cogsLines: [...a.cogsLines, ...(p.cogsLines || [])]
+  }), { revenue: 0, cogs: 0, wagesSuper: 0, overheads: 0, wageLabels: [], cogsLines: [] });
+  { const lm = {}; merged.cogsLines.forEach((l) => { lm[l.label] = (lm[l.label] || 0) + l.amount; }); merged.cogsLines = Object.entries(lm).map(([label, amount]) => ({ label, amount })); }
+  return merged;
 }
 
 // Looks up both GUIDs Xero needs (category + option) for a tracking option, caching in KV since they never change.
@@ -1615,7 +1618,7 @@ async function slot(env, from, to, trackingIdsList, venue, budget) {
     // Xero's profit & loss is slow to fetch, so it's remembered briefly: 5 minutes for periods that include
     // today, an hour for finished periods (bills entered later still appear within the hour).
     const today = toBrisbane(new Date()).dateStr;
-    const key = 'xpl:' + from + ':' + to + ':' + JSON.stringify(trackingIdsList || null);
+    const key = 'xpl2:' + from + ':' + to + ':' + JSON.stringify(trackingIdsList || null);
     out.accounting = await cached(env, key, to >= today ? 300 : 3600, () => xeroPLCombined(env, from, to, trackingIdsList));
     await noteSync(env, 'accounting');
   } catch (e) { out.accountingError = String(e && e.message || e); }
@@ -1775,7 +1778,7 @@ const monthShort = (o) => new Date(Date.UTC(o.y, o.m - 1, 1)).toLocaleDateString
 // sales and would make the cost of goods % look far too high. Such months are left out until there are enough complete ones.
 const POS_DATA_START = { guncotton: '2026-09-25' };
 const pad2 = (n) => String(n).padStart(2, '0');
-const cogsKey = (venue, o) => 'cogsm1:' + venue + ':' + o.y + '-' + pad2(o.m);
+const cogsKey = (venue, o) => 'cogsm2:' + venue + ':' + o.y + '-' + pad2(o.m);
 async function cogsMonth(env, venue, o, ids) {
   return cached(env, cogsKey(venue, o), 40 * 86400, async () => {
     const from = o.y + '-' + pad2(o.m) + '-01', to = o.y + '-' + pad2(o.m) + '-' + pad2(new Date(Date.UTC(o.y, o.m, 0)).getUTCDate());
@@ -1783,7 +1786,8 @@ async function cogsMonth(env, venue, o, ids) {
     if (!r.accounting || r.accounting.xeroFailed || r.accounting.cogs == null) throw new Error('Xero did not answer' + (r.accountingError ? ' (' + String(r.accountingError).slice(0, 80) + ')' : ''));
     if (!(r.accounting.revenue > 0)) throw new Error('no sales found for ' + from.slice(0, 7));
     if (r.pos && r.pos.pending) throw new Error('sales for ' + from.slice(0, 7) + ' are still loading');
-    return { cogs: r.accounting.cogs, revenue: r.accounting.revenue, from, to };
+    const lines = (r.accounting.cogsLines || []).filter((l) => Math.abs(l.amount) >= 0.5).sort((a, b) => b.amount - a.amount);
+    return { cogs: r.accounting.cogs, revenue: r.accounting.revenue, from, to, lines: lines.slice(0, 14), moreLines: lines.slice(14).reduce((a, l) => a + l.amount, 0) };
   });
 }
 async function rollingCogs(env, venue, ids) {
@@ -1799,7 +1803,11 @@ async function rollingCogs(env, venue, ids) {
     got.push(hit);
   }
   const cogs = got.reduce((a, x) => a + x.cogs, 0), rev = got.reduce((a, x) => a + x.revenue, 0);
-  return { pct: rev > 0 ? cogs / rev * 100 : null, cogs, revenue: rev, from: got[0].from, to: got[got.length - 1].to, label: w.label };
+  const nm = (x) => monthShort({ y: +x.from.slice(0, 4), m: +x.from.slice(5, 7) }) + ' ' + x.from.slice(0, 4);
+  return { pct: rev > 0 ? cogs / rev * 100 : null, cogs, revenue: rev, from: got[0].from, to: got[got.length - 1].to, label: w.label,
+    months: got.map((x) => ({ name: nm(x), from: x.from, to: x.to, cogs: x.cogs, revenue: x.revenue, pct: x.revenue > 0 ? x.cogs / x.revenue * 100 : null, lines: x.lines || [], moreLines: x.moreLines || 0 })),
+    skipped: skipped.map((o) => ({ name: monthShort(o) + ' ' + o.y, reason: 'the cafe\'s sales were only recorded part of that month, so dividing its full costs by part of its sales would overstate the %' })),
+    tags: VENUE_TRACKING_OPTIONS[venue] || [] };
 }
 async function apiMetrics(env, url) {
   const cur = url.searchParams.get('cur'); const prev = url.searchParams.get('prev'); const yoy = url.searchParams.get('yoy');
@@ -2540,7 +2548,7 @@ export default {
     if (path === '/report') {
       if (!loggedIn) return Response.redirect(url.origin + '/', 302);
       const wk = url.searchParams.get('week'), week = /^\d{4}-\d{2}-\d{2}$/.test(wk || '') ? mondayOf(wk) : lastWeekStart();
-      try { const data = await cached(env, 'rptdata2:' + week, 600, () => buildWeekReport(env, week)); return htmlResponse(renderWeekReportHtml(data, { full: true, printBar: true })); }
+      try { const data = await cached(env, 'rptdata3:' + week, 600, () => buildWeekReport(env, week)); return htmlResponse(renderWeekReportHtml(data, { full: true, printBar: true })); }
       catch (e) { return htmlResponse('<p style="font-family:Arial">The report could not be built: ' + rEsc(String(e && e.message || e)) + '</p>'); }
     }
     if (path === '/api/send-weekly-report' && request.method === 'POST') {
