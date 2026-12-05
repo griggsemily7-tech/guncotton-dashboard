@@ -30,7 +30,7 @@ DG_PEOPLE_EMAIL_TO = "griggsemily7@gmail.com"
 
 # Schedules (Cloudflare uses UTC): weekly report Monday 6:00am Brisbane, staff reminders 6:15am Brisbane every day.
 [triggers]
-crons = ["0 20 * * 0", "15 20 * * *"]
+crons = ["0 20 * * SUN", "15 20 * * *"]
 
 # Holds the Roubler login so only one thing can ever renew it at a time (Roubler's refresh tokens are single-use).
 [[durable_objects.bindings]]
