@@ -2585,6 +2585,34 @@ export default {
         return json(out);
       } catch (e) { out.error = String(e && e.message || e).slice(0, 200) + (e && e.status ? ' (status ' + e.status + ')' : '') + (e && e.body ? ': ' + JSON.stringify(e.body).slice(0, 400) : ''); return json(out); }
     }
+    // Read-only (owner view): Roubler's live system hides its field list, so this tries likely field names one at a
+    // time (start date, gender, active/archived) and reports which ones exist and how many staff have them filled in.
+    if (path === '/api/roubler-field-probe') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!owner) return ownerOnly();
+      try {
+        const token = await roublerRefresh(env);
+        const empC = ['startDate', 'commencementDate', 'commenceDate', 'employmentStartDate', 'employmentDate', 'hireDate', 'hiredDate', 'dateHired', 'dateJoined', 'joinDate', 'joinedDate', 'startedAt', 'createdAt', 'created', 'anniversaryDate', 'probationEndDate', 'terminationDate', 'endDate', 'finishDate', 'employmentEndDate', 'status', 'employmentStatus', 'active', 'isActive', 'archived', 'isArchived', 'terminated', 'isTerminated', 'gender', 'email', 'employmentType'];
+        const perC = ['dateOfBirth', 'gender', 'sex', 'title', 'firstName', 'preferredName', 'email'];
+        const tryField = async (f, onPerson) => {
+          const sel = onPerson ? 'person { ' + f + ' }' : f;
+          try {
+            const d = await roublerGraphQL(env, { operationName: 'P', query: 'query P { employees { id ' + sel + ' } }' }, {}, token);
+            if (d && d.errors && !(d.data && d.data.employees)) return { field: f, exists: false, msg: String(d.errors[0].message).slice(0, 160) };
+            const rows = (d && d.data && d.data.employees) || [];
+            const vals = rows.map((r) => onPerson ? (r.person && r.person[f]) : r[f]).filter((v) => v !== null && v !== undefined && v !== '');
+            const isDate = vals.length && /^\d{4}-\d{2}-\d{2}/.test(String(vals[0]));
+            const distinct = [...new Set(vals.map((v) => typeof v === 'object' ? JSON.stringify(v) : String(v)))];
+            // Only show example values for non-personal fields (dates, statuses); never emails or names.
+            const showEx = !/email|firstName|preferredName|dateOfBirth/.test(f);
+            return { field: f, exists: true, filledFor: vals.length + ' of ' + rows.length, examples: showEx ? (isDate ? distinct.slice(0, 3) : distinct.slice(0, 6)) : '(hidden)' };
+          } catch (e) { return { field: f, exists: false, msg: String((e && e.body && e.body.errors && e.body.errors[0] && e.body.errors[0].message) || (e && e.message) || e).slice(0, 160) }; }
+        };
+        const emp = await Promise.all(empC.map((f) => tryField(f, false)));
+        const per = await Promise.all(perC.map((f) => tryField(f, true)));
+        return json({ employeeFieldsFound: emp.filter((r) => r.exists), personFieldsFound: per.filter((r) => r.exists), notFound: [...emp, ...per].filter((r) => !r.exists).map((r) => r.field), sampleMessage: ([...emp, ...per].find((r) => !r.exists) || {}).msg || null });
+      } catch (e) { return json({ error: String(e && e.message || e).slice(0, 300) }); }
+    }
     // Read-only: does Roubler's API offer leave / absence information? Lists any queries about it and their fields.
     if (path === '/api/roubler-leave-check') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
