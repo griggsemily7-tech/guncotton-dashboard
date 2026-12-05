@@ -2166,7 +2166,7 @@ const REVIEW_EVERY_MONTHS = 3;
 const REVIEW_LEAD_DAYS = 7;     // email this many days before a review
 const BIRTHDAY_LEAD_DAYS = [14, 7];   // birthday emails go this many days before (two reminders, so there's time to get a present)
 // No reminders for these people (full names, any capitals). Directors, plus anyone whose position says director/owner.
-const PEOPLE_SKIP = ['ian griggs'];
+const PEOPLE_SKIP = ['ian griggs', 'emily griggs'];
 const LATE_MINS = 5;            // clocking in more than this many minutes after the rostered start counts as late
 const P_VENUE_LABEL = { guncotton: 'Gun Cotton Cafe', doughgirlz: 'Doughgirlz Bakehouse' };
 
@@ -2283,30 +2283,94 @@ const inWord = (m) => m === null || m === undefined ? '—' : Math.round(m) === 
 const pctW = (x) => x === null || x === undefined ? '—' : Math.round(x * 100) + '%';
 
 // Plain-English good points and things to talk about, worked out from the numbers.
-function reviewPoints(s, team) {
-  const good = [], talk = [];
+function reviewPoints(s, team, first) {
+  // Each point has the fact (t) and suggested words to say it (say). Wording stays curious, not accusing.
+  const n = first || 'they', good = [], talk = [];
+  const G = (t, say, you) => good.push({ t, say, you }), T = (t, say, you) => talk.push({ t, say, you });   // you = wording for the printed staff copy (null = leave it off that copy)
   if (s.matched >= 3) {
-    if (s.avgIn <= -3 && s.onTimePct >= 0.9) good.push('Reliable starter: on average clocks in ' + minsWord(s.avgIn) + ' before their shift, and was on time for ' + pctW(s.onTimePct) + ' of shifts.');
-    else if (s.onTimePct >= 0.9) good.push('On time for ' + pctW(s.onTimePct) + ' of shifts (typically ' + inWord(s.medianIn) + ').');
+    if (s.avgIn <= -3 && s.onTimePct >= 0.9) G('Reliable starter: on average clocks in ' + minsWord(s.avgIn) + ' before their shift, and was on time for ' + pctW(s.onTimePct) + ' of shifts.',
+      'You\'re always here and ready before your shift starts. That makes a real difference to how the morning runs, and we notice it. Thank you.',
+      'You\'re consistently in and ready before your shift starts: on average ' + minsWord(s.avgIn) + ' early, and on time for ' + pctW(s.onTimePct) + ' of shifts.');
+    else if (s.onTimePct >= 0.9) G('On time for ' + pctW(s.onTimePct) + ' of shifts (typically ' + inWord(s.medianIn) + ').',
+      'You\'re really consistent with turning up on time, which means the team can count on you. Thanks for that.',
+      'You\'re on time for ' + pctW(s.onTimePct) + ' of your shifts. The team can count on you.');
     if (team && team.avgIn !== null && s.avgIn !== null) {
-      if (s.avgIn < team.avgIn - 2) good.push('Arrives earlier than the team average (' + inWord(s.avgIn) + ' vs team ' + inWord(team.avgIn) + ').');
-      else if (s.avgIn > team.avgIn + 3) talk.push('Arrives later than the team average (' + inWord(s.avgIn) + ' vs team ' + inWord(team.avgIn) + ').');
+      if (s.avgIn < team.avgIn - 2) G('Arrives earlier than the team average (' + inWord(s.avgIn) + ' vs team ' + inWord(team.avgIn) + ').',
+        'You\'re one of the earliest in the team to arrive. It sets a great example for everyone else.',
+        'You\'re one of the earliest in the team to arrive, which sets a great example.');
+      else if (s.avgIn > team.avgIn + 3) T('Arrives later than the team average (' + inWord(s.avgIn) + ' vs team ' + inWord(team.avgIn) + ').',
+        'Most of the team are clocked in a few minutes before their shift so they\'re ready to go at start time. I\'d love you to aim for that too. Is there anything making that hard?',
+        'Start times: aim to be clocked in a few minutes before your shift, so you\'re ready to go right at start time.');
     }
     if (s.late.length >= 3 || (s.late.length >= 2 && s.late.length / s.matched >= 0.15)) {
       const worst = s.late.reduce((a, b) => (b.mins >= a.mins ? b : a));
-      talk.push('Late ' + s.late.length + ' times (more than ' + LATE_MINS + ' mins after the rostered start), on average ' + minsWord(s.late.reduce((x, r) => x + r.mins, 0) / s.late.length) + ' late. Latest was ' + minsWord(worst.mins) + ' on ' + pDate(worst.day) + '.');
-    } else if (s.late.length) talk.push('Late ' + s.late.length + (s.late.length === 1 ? ' time' : ' times') + ' (' + s.late.map((r) => pDate(r.day) + ', ' + minsWord(r.mins)).join('; ') + '). Minor, but worth a mention.');
-    if (s.recentAvgIn !== null && s.olderAvgIn !== null && s.recentAvgIn - s.olderAvgIn >= 4) talk.push('Punctuality has slipped in the last 4 weeks (' + inWord(s.recentAvgIn) + ' on average, compared with ' + inWord(s.olderAvgIn) + ' before that).');
-    if (s.recentAvgIn !== null && s.olderAvgIn !== null && s.olderAvgIn - s.recentAvgIn >= 4) good.push('Punctuality has improved in the last 4 weeks (' + inWord(s.recentAvgIn) + ' on average, compared with ' + inWord(s.olderAvgIn) + ' before that).');
+      T('Late ' + s.late.length + ' times (more than ' + LATE_MINS + ' mins after the rostered start), on average ' + minsWord(s.late.reduce((x, r) => x + r.mins, 0) / s.late.length) + ' late. Latest was ' + minsWord(worst.mins) + ' on ' + pDate(worst.day) + '.',
+        'I\'ve noticed you\'ve been running late ' + (s.late.length >= 6 ? 'quite a bit' : 'a few times') + ' lately (' + s.late.length + ' times in the last few months). When someone\'s late, the rest of the team has to cover the setup or the rush. Is something going on, like transport, uni, or the start time not suiting you? Let\'s work out what would help. Going forward, can we agree that if you\'re running late you\'ll message the group before your shift starts?',
+        'Start times: you were more than ' + LATE_MINS + ' mins late on ' + s.late.length + ' shifts this period. Goal: clocked in and ready by your start time, and a message to the team before your shift if you\'re ever running late.');
+    } else if (s.late.length) T('Late ' + s.late.length + (s.late.length === 1 ? ' time' : ' times') + ' (' + s.late.map((r) => pDate(r.day) + ', ' + minsWord(r.mins)).join('; ') + '). Minor, but worth a mention.',
+      'Just a small one: there ' + (s.late.length === 1 ? 'was a day' : 'were a couple of days') + ' you were a bit late. Not a big deal overall, just keep an eye on it, and send a quick message if you\'re ever running behind.',
+      'Start times: ' + s.late.length + ' late ' + (s.late.length === 1 ? 'start' : 'starts') + ' this period. Mostly great, just keep an eye on it.');
+    if (s.recentAvgIn !== null && s.olderAvgIn !== null && s.recentAvgIn - s.olderAvgIn >= 4) T('Punctuality has slipped in the last 4 weeks (' + inWord(s.recentAvgIn) + ' on average, compared with ' + inWord(s.olderAvgIn) + ' before that).',
+      'You were really good with start times earlier on, but the last month or so it\'s slipped a bit. Has anything changed for you recently, like your schedule, travel or other commitments?',
+      'Start times have slipped a little over the last 4 weeks. Let\'s get back to how you started.');
+    if (s.recentAvgIn !== null && s.olderAvgIn !== null && s.olderAvgIn - s.recentAvgIn >= 4) G('Punctuality has improved in the last 4 weeks (' + inWord(s.recentAvgIn) + ' on average, compared with ' + inWord(s.olderAvgIn) + ' before that).',
+      'I can see you\'ve really improved with getting in on time this last month. That\'s great, keep it up.',
+      'Your start times have really improved over the last 4 weeks. Keep it up!');
   }
-  if (s.rostered >= 4 && !s.noShows.length) good.push('Worked every one of their ' + s.rostered + ' rostered shifts: no gaps.');
-  if (s.noShows.length) talk.push(s.noShows.length + (s.noShows.length === 1 ? ' rostered shift' : ' rostered shifts') + ' with no clock-in or timesheet (' + s.noShows.slice(0, 6).map((d) => pDate(d)).join(', ') + (s.noShows.length > 6 ? '…' : '') + '). Check first: these may have been swaps, leave or sick days.');
-  if (s.noClockIn >= 3) talk.push('Forgot to clock in on ' + s.noClockIn + ' shifts they worked (timesheet entered without a clock-in).');
-  if (s.leftEarly.length >= 3) talk.push('Clocked out more than 10 mins before the rostered finish ' + s.leftEarly.length + ' times.');
-  if (s.stayedBack.length >= 3) talk.push('Stayed back more than 15 mins past the rostered finish ' + s.stayedBack.length + ' times. Worth asking if it\'s workload, side work, or the roster needs adjusting (it also adds to wages).');
-  if (s.hoursPerWeek > 0 && s.hoursPerWeek4 > s.hoursPerWeek * 1.3 && s.hoursPerWeek4 - s.hoursPerWeek > 3) good.push('Picking up more hours lately (' + s.hoursPerWeek4.toFixed(1) + ' hrs/week over the last 4 weeks vs ' + s.hoursPerWeek.toFixed(1) + ' over the period).');
-  if (s.hoursPerWeek > 0 && s.hoursPerWeek4 < s.hoursPerWeek * 0.7 && s.hoursPerWeek - s.hoursPerWeek4 > 3) talk.push('Fewer hours lately (' + s.hoursPerWeek4.toFixed(1) + ' hrs/week over the last 4 weeks vs ' + s.hoursPerWeek.toFixed(1) + ' over the period). Check availability.');
+  if (s.rostered >= 4 && !s.noShows.length) G('Worked every one of their ' + s.rostered + ' rostered shifts: no gaps.',
+    'You haven\'t missed a single shift. That reliability is one of the most valuable things anyone can bring to the team.',
+    'You worked every one of your ' + s.rostered + ' rostered shifts this period.');
+  if (s.noShows.length) T(s.noShows.length + (s.noShows.length === 1 ? ' rostered shift' : ' rostered shifts') + ' with no clock-in or timesheet (' + s.noShows.slice(0, 6).map((d) => pDate(d)).join(', ') + (s.noShows.length > 6 ? '…' : '') + '). Check first: these may have been swaps, leave or sick days.',
+    '(Only if you\'ve checked these weren\'t swaps or approved leave.) There ' + (s.noShows.length === 1 ? 'was a shift' : 'were a few shifts') + ' you were rostered for but didn\'t work. Can you talk me through what happened? If you can\'t make a shift, the earlier you tell us the easier it is to find cover.',
+    null);
+  if (s.noClockIn >= 3) T('Forgot to clock in on ' + s.noClockIn + ' shifts they worked (timesheet entered without a clock-in).',
+    'A few times you\'ve forgotten to clock in, which means someone has to fix your timesheet so you get paid properly. Can you make clocking in the first thing you do when you arrive?',
+    'Clocking in: ' + s.noClockIn + ' shifts were worked without clocking in. Make it the first thing you do when you arrive, so your pay is always right.');
+  if (s.leftEarly.length >= 3) T('Clocked out more than 10 mins before the rostered finish ' + s.leftEarly.length + ' times.',
+    'I noticed you\'ve clocked off before your rostered finish a few times. Were you sent home early, or was there something else going on? If you need to leave early, just check with whoever is running the shift first.',
+    'Finish times: you clocked out before your rostered finish ' + s.leftEarly.length + ' times. Please check with whoever is running the shift before leaving early.');
+  if (s.stayedBack.length >= 3) T('Stayed back more than 15 mins past the rostered finish ' + s.stayedBack.length + ' times. Worth asking if it\'s workload, side work, or the roster needs adjusting (it also adds to wages).',
+    'Thanks for staying back when it\'s needed, we see that. I want to make sure you\'re not regularly finishing late, though. Is the close or side work taking longer than the time you\'re rostered for? If so, we might need to change the roster or how the jobs are split.',
+    'Finish times: you stayed more than 15 mins past your finish ' + s.stayedBack.length + ' times. Thanks! Let us know if close or side jobs regularly need more time than you\'re rostered for.');
+  if (s.hoursPerWeek > 0 && s.hoursPerWeek4 > s.hoursPerWeek * 1.3 && s.hoursPerWeek4 - s.hoursPerWeek > 3) G('Picking up more hours lately (' + s.hoursPerWeek4.toFixed(1) + ' hrs/week over the last 4 weeks vs ' + s.hoursPerWeek.toFixed(1) + ' over the period).',
+    'You\'ve been picking up a lot more shifts lately. Thank you for jumping in. Are you happy with the hours you\'re doing, or is it too much?',
+    'You\'ve picked up extra shifts lately (' + s.hoursPerWeek4.toFixed(1) + ' hrs a week over the last 4 weeks). Thank you for jumping in.');
+  if (s.hoursPerWeek > 0 && s.hoursPerWeek4 < s.hoursPerWeek * 0.7 && s.hoursPerWeek - s.hoursPerWeek4 > 3) T('Fewer hours lately (' + s.hoursPerWeek4.toFixed(1) + ' hrs/week over the last 4 weeks vs ' + s.hoursPerWeek.toFixed(1) + ' over the period). Check availability.',
+    'Your hours have dropped a bit this last month. Is that what you want, or would you like more shifts? Has your availability changed?',
+    'Your hours have dropped a bit lately. Let us know if your availability has changed or you\'d like more shifts.');
   return { good, talk };
+}
+
+// The copy to print and go through WITH the person: friendly wording, their own numbers, goals and sign-off. No script, age or team comparisons.
+function renderStaffReviewDoc(person, review, s, team, today) {
+  const first = person.first || String(person.name).split(' ')[0], pts = reviewPoints(s, team, first);
+  const good = pts.good.filter((x) => x.you).map((x) => x.you), work = pts.talk.filter((x) => x.you).map((x) => x.you);
+  const lines = (n) => Array.from({ length: n }, () => '<div class="ln"></div>').join('');
+  const ul = (a, extra) => (a.length ? '<ul>' + a.map((x) => '<li>' + rEsc(x) + '</li>').join('') + '</ul>' : '') + lines(extra);
+  const tile = (big, small) => '<div class="tile"><div class="big">' + rEsc(big) + '</div><div class="sm">' + rEsc(small) + '</div></div>';
+  const next = addMonthsStr(review.date, REVIEW_EVERY_MONTHS);
+  return '<!doctype html><html><head><meta charset="utf-8"><title>Review · ' + rEsc(person.name) + '</title><style>' +
+    '@page{size:A4;margin:14mm}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{font-family:Arial,Helvetica,sans-serif;color:#1f2937;font-size:13px;line-height:1.45;margin:0}.wrap{max-width:740px;margin:0 auto;padding:18px}' +
+    '.brand{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#6b7280}h1{font-size:24px;margin:2px 0 0}.sub{color:#4b5563;margin-bottom:12px}' +
+    'h2{font-size:15px;margin:18px 0 6px;padding-bottom:4px;border-bottom:2px solid #1f2937}section{break-inside:avoid;page-break-inside:avoid}' +
+    '.tiles{display:flex;gap:8px;margin:10px 0}.tile{flex:1;border:1px solid #d1d5db;border-radius:8px;padding:8px 10px;text-align:center}.big{font-size:20px;font-weight:bold}.sm{font-size:11px;color:#6b7280}' +
+    'ul{margin:4px 0 6px 18px;padding:0}li{margin:4px 0}.ln{border-bottom:1px solid #9ca3af;height:24px}.meta td{padding:2px 14px 2px 0;font-size:13px}.meta td:first-child{color:#6b7280}' +
+    '.sig{display:flex;gap:24px;margin-top:10px}.sig div{flex:1}.sig .ln{height:34px}.noprint{font-size:13px;background:#eef2ff;padding:10px 14px;border-radius:8px;margin-bottom:12px}@media print{.noprint{display:none}.wrap{padding:0}body{font-size:12px}h2{margin:11px 0 5px}.ln{height:20px}.sig .ln{height:28px}.tiles{margin:6px 0}}</style></head><body><div class="wrap">' +
+    '<div class="noprint">This is the copy to print and go through with ' + rEsc(first) + '. Use your browser\'s <b>Print</b> (or Save as PDF). <a href="#" onclick="window.print();return false">Print now</a></div>' +
+    '<div class="brand">' + rEsc(P_VENUE_LABEL[person.venue]) + ' · Performance review</div><h1>' + rEsc(person.name) + '</h1><div class="sub">' + rEsc(person.position || '') + '</div>' +
+    '<table class="meta"><tr><td>Review</td><td><b>' + (review.number * REVIEW_EVERY_MONTHS) + '-month review</b></td><td>Date</td><td><b>' + rEsc(pDate(review.date, true)) + '</b></td></tr>' +
+    '<tr><td>With us since</td><td><b>' + rEsc(pDate(person.start, true)) + '</b></td><td>Period</td><td><b>' + rEsc(pDate(s.from) + ' – ' + pDate(s.to)) + '</b></td></tr></table>' +
+    '<section><h2>Your numbers this period</h2><div class="tiles">' +
+      tile(s.worked + ' / ' + s.rostered, 'shifts worked') + tile(pctW(s.onTimePct), 'on time (within ' + LATE_MINS + ' mins)') + tile(s.medianIn === null ? '—' : inWord(s.medianIn), 'usual clock-in vs start') + tile(s.hoursPerWeek.toFixed(1), 'average hours a week') +
+    '</div></section>' +
+    '<section><h2>What\'s going well</h2>' + ul(good, good.length ? 2 : 3) + '</section>' +
+    '<section><h2>Things to work on</h2>' + ul(work, work.length ? 1 : 3) + '</section>' +
+    '<section><h2>Your thoughts</h2><div style="color:#6b7280">What do you enjoy most? Is there anything that would make your shifts easier?</div>' + lines(3) + '</section>' +
+    '<section><h2>Goals for the next ' + REVIEW_EVERY_MONTHS + ' months</h2>' + [1, 2, 3].map((i) => '<div style="display:flex;gap:8px;align-items:flex-end"><b>' + i + '.</b><div class="ln" style="flex:1"></div></div>').join('') + '</section>' +
+    '<section><h2>Training or support we\'ll give you</h2>' + lines(2) + '</section>' +
+    '<section><h2>Sign-off</h2><div class="sig"><div><div class="ln"></div><div class="sm">' + rEsc(person.name) + ' · signature &amp; date</div></div><div><div class="ln"></div><div class="sm">Manager · signature &amp; date</div></div></div>' +
+    '<p style="margin-top:14px">Next review: <b>around ' + rEsc(pDate(next, true)) + '</b></p></section>' +
+    '</div></body></html>';
 }
 
 function teamAverages(people, venue, from, to, nowMs) {
@@ -2314,9 +2378,18 @@ function teamAverages(people, venue, from, to, nowMs) {
   return { avgIn: all.length ? all.reduce((a, b) => a + b, 0) / all.length : null, n: all.length };
 }
 
-function renderReviewDoc(person, review, s, team, today) {
-  const pts = reviewPoints(s, team), age = person.dob ? nextBirthday(person.dob, today).turning - (nextBirthday(person.dob, today).date === today ? 0 : 1) : null;
-  const li = (a, empty) => a.length ? '<ul>' + a.map((x) => '<li>' + rEsc(x) + '</li>').join('') + '</ul>' : '<p class="muted">' + empty + '</p>';
+function renderReviewDoc(person, review, s, team, today, opts) {
+  const first = person.first || String(person.name).split(' ')[0], pts = reviewPoints(s, team, first), age = person.dob ? nextBirthday(person.dob, today).turning - (nextBirthday(person.dob, today).date === today ? 0 : 1) : null;
+  const li = (a, empty) => a.length ? '<ul>' + a.map((x) => '<li>' + rEsc(x.t) + '<div class="say">You could say: “' + rEsc(x.say) + '”</div></li>').join('') + '</ul>' : '<p class="muted">' + empty + '</p>';
+  const tenureNow = tenureText(person.start, review.date), first3 = review.number === 1;
+  const script = [
+    ['Open (keep it relaxed)', 'Thanks for sitting down with me, ' + first + '. This is just our regular ' + REVIEW_EVERY_MONTHS + '-monthly catch-up, nothing to stress about. ' + (first3 ? 'You\'ve been with us about three months now, so I wanted to see how you\'re finding it.' : 'You\'ve been with us ' + tenureNow + ' now. I want to hear how things are going for you, share a few things we\'ve noticed, and set some goals for the next few months.')],
+    ['Ask first, listen', 'How are you finding work at the moment? What\'s your favourite part of the job, and is there anything that\'s frustrating you or making shifts harder?'],
+    ['Praise (be specific)', pts.good.length ? 'Start with the good stuff below, in your own words. Specific praise lands better than "you\'re doing great".' : 'Think of one or two specific things they do well (customer service, coffee quality, teamwork, cleaning) and say them first.'],
+    ['Talk about what could be better', pts.talk.length ? 'Raise the points below one at a time. Describe what you\'ve seen, ask why, then agree what happens next. Keep it about the behaviour, not the person.' : 'Nothing was flagged from the roster. Is there anything from the floor you want to raise (speed, upselling, cleaning, phone use)?'],
+    ['Set goals', 'What\'s one or two things you\'d like to get better at, or learn, before we catch up again in ' + REVIEW_EVERY_MONTHS + ' months? (For example: learning coffee, opening or closing, training someone new, more hours.)'],
+    ['Close', 'Is there anything you need from us, like training, roster changes or anything at all? Thanks again, ' + first + '. We really appreciate having you on the team.']
+  ].map((x) => '<div class="step"><b>' + rEsc(x[0]) + '</b><div>' + rEsc(x[1]) + '</div></div>').join('');
   const row = (k, v) => '<tr><td>' + rEsc(k) + '</td><td><b>' + rEsc(v) + '</b></td></tr>';
   const lateRows = s.late.slice(-12).map((r) => '<tr><td>' + rEsc(pDate(r.day)) + '</td><td>' + rEsc(minsWord(r.mins)) + ' late</td></tr>').join('');
   return '<!doctype html><html><head><meta charset="utf-8"><title>Performance review · ' + rEsc(person.name) + '</title><style>' +
@@ -2324,11 +2397,14 @@ function renderReviewDoc(person, review, s, team, today) {
     'h1{font-size:22px;margin:0 0 2px}h2{font-size:15px;margin:22px 0 6px;padding-bottom:4px;border-bottom:2px solid #e5e7eb}.muted{color:#6b7280}' +
     'table{border-collapse:collapse;width:100%}td{padding:5px 8px;border-bottom:1px solid #f1f5f9;vertical-align:top}td:first-child{color:#4b5563;width:55%}' +
     '.good li::marker{color:#059669}.talk li::marker{color:#d97706}ul{margin:4px 0 0 18px;padding:0}li{margin:3px 0}.box{border:1px solid #d1d5db;border-radius:6px;min-height:70px;margin:6px 0 12px;padding:8px}' +
+    '.say{color:#374151;font-style:italic;background:#f8fafc;border-left:3px solid #cbd5e1;padding:4px 8px;margin:4px 0 8px}.step{margin:8px 0;padding:8px 10px;border:1px solid #e5e7eb;border-radius:6px}.step div{margin-top:2px}' +
     '.tag{display:inline-block;background:#eef2ff;color:#3730a3;border-radius:10px;padding:2px 10px;font-size:12px;margin-right:6px}</style></head><body><div class="wrap">' +
+    '<div style="background:#fef3c7;color:#92400e;border-radius:6px;padding:8px 12px;margin-bottom:12px;font-size:12px"><b>For you only: your prep notes.</b> Print the separate <b>staff copy</b> to go through with ' + rEsc(first) + ' in the meeting.' + (opts && opts.staffLink ? ' <a href="' + rEsc(opts.staffLink) + '">Open the staff copy</a>' : '') + '</div>' +
     '<h1>' + rEsc(person.name) + '</h1><div class="muted">' + rEsc(P_VENUE_LABEL[person.venue]) + ' · ' + rEsc(person.position || '') + '</div>' +
     '<p><span class="tag">Review ' + review.number + ' (' + (review.number * REVIEW_EVERY_MONTHS) + ' months)</span><span class="tag">Due ' + rEsc(pDate(review.date, true)) + '</span></p>' +
     '<table>' + row('Started', pDate(person.start, true) + ' (' + tenureText(person.start, review.date) + ' by the review)') + (age !== null ? row('Age', String(age)) : '') +
     row('Period covered', pDate(s.from) + ' – ' + pDate(s.to) + (s.to < review.date ? ' (to the day this was made)' : '')) + '</table>' +
+    '<h2>How to run the conversation</h2><p class="muted">A rough script. Use your own words.</p>' + script +
     '<h2>Worth praising</h2><div class="good">' + li(pts.good, 'Nothing stood out from the roster data. Add your own below.') + '</div>' +
     '<h2>Worth talking about</h2><div class="talk">' + li(pts.talk, 'Nothing flagged from the roster data.') + '</div>' +
     '<h2>Punctuality</h2><table>' +
@@ -2403,13 +2479,15 @@ async function runPeopleReminders(env, opts) {
     if (x.reviews.length) {
       html += '<h3 style="margin:16px 0 6px">Performance reviews coming up</h3>';
       for (const it of x.reviews.sort((a, b) => a.d - b.d)) {
-        const to2 = today < it.r.date ? today : it.r.date, s = personStats(it.p, it.r.periodStart, to2, nowMs), team = teamAverages(people, venue, it.r.periodStart, to2, nowMs), pts = reviewPoints(s, team);
-        const doc = renderReviewDoc(it.p, it.r, s, team, today), fname = 'Review-' + it.p.name.replace(/[^A-Za-z0-9]+/g, '-') + '-' + it.r.date;
-        const pdf = await htmlToPdfBytes(env, doc);
-        attachments.push(pdf ? { filename: fname + '.pdf', content: b64encode(pdf) } : { filename: fname + '.html', content: b64encode(new TextEncoder().encode(doc)) });
+        const to2 = today < it.r.date ? today : it.r.date, s = personStats(it.p, it.r.periodStart, to2, nowMs), team = teamAverages(people, venue, it.r.periodStart, to2, nowMs), pts = reviewPoints(s, team, it.p.first);
+        const fname = 'Review-' + it.p.name.replace(/[^A-Za-z0-9]+/g, '-') + '-' + it.r.date;
+        for (const [doc, tag] of [[renderReviewDoc(it.p, it.r, s, team, today), '-prep-notes'], [renderStaffReviewDoc(it.p, it.r, s, team, today), '-staff-copy-to-print']]) {
+          const pdf = await htmlToPdfBytes(env, doc);
+          attachments.push(pdf ? { filename: fname + tag + '.pdf', content: b64encode(pdf) } : { filename: fname + tag + '.html', content: b64encode(new TextEncoder().encode(doc)) });
+        }
         html += '<div style="border:1px solid #e5e7eb;border-radius:8px;padding:10px 14px;margin:8px 0"><b>' + rEsc(it.p.name) + '</b> · ' + rEsc(it.p.position || '') + '<br>' +
           'Review ' + it.r.number + ' (' + it.r.number * REVIEW_EVERY_MONTHS + ' months) is due <b>' + rEsc(pDate(it.r.date, true)) + '</b> (' + when(it.d) + '). Started ' + rEsc(pDate(it.p.start, true)) + '.<br>' +
-          '<span style="color:#059669">' + pts.good.length + ' good point' + (pts.good.length === 1 ? '' : 's') + '</span> · <span style="color:#d97706">' + pts.talk.length + ' thing' + (pts.talk.length === 1 ? '' : 's') + ' to talk about</span> · typically clocks in ' + rEsc(inWord(s.medianIn)) + '. Full summary attached.</div>';
+          '<span style="color:#059669">' + pts.good.length + ' good point' + (pts.good.length === 1 ? '' : 's') + '</span> · <span style="color:#d97706">' + pts.talk.length + ' thing' + (pts.talk.length === 1 ? '' : 's') + ' to talk about</span> · typically clocks in ' + rEsc(inWord(s.medianIn)) + '.<br><span style="color:#6b7280">Attached: your prep notes, and a staff copy to print and go through with ' + rEsc(it.p.first) + '.</span></div>';
       }
     }
     if (x.birthdays.length) {
@@ -2875,7 +2953,9 @@ export default {
         if (matches.length !== 1) return htmlResponse('<div style="font-family:Arial;padding:20px"><p>' + (q ? (matches.length ? 'More than one match, pick one:' : 'No current staff member matches that name. Current staff:') : 'Add ?name= to the address, or pick someone:') + '</p><ul>' + (matches.length ? matches : people).sort((a, b) => a.name.localeCompare(b.name)).map((p) => '<li><a href="/review?name=' + encodeURIComponent(p.name) + '">' + rEsc(p.name) + '</a> <span style="color:#6b7280">' + rEsc(P_VENUE_LABEL[p.venue]) + (p.start ? ' · next review ' + rEsc(pDate(nextReview(p.start, today).date)) : ' · no start date in Roubler') + '</span></li>').join('') + '</ul></div>');
         const p = matches[0]; if (!p.start) return htmlResponse('<p style="font-family:Arial">' + rEsc(p.name) + ' has no start date in Roubler.</p>');
         const r = nextReview(p.start, today), to = today < r.date ? today : r.date;
-        return htmlResponse(renderReviewDoc(p, r, personStats(p, r.periodStart, to, nowMs), teamAverages(people, p.venue, r.periodStart, to, nowMs), today));
+        const st = personStats(p, r.periodStart, to, nowMs), tm = teamAverages(people, p.venue, r.periodStart, to, nowMs);
+        if (url.searchParams.get('copy') === 'staff') return htmlResponse(renderStaffReviewDoc(p, r, st, tm, today));
+        return htmlResponse(renderReviewDoc(p, r, st, tm, today, { staffLink: '/review?name=' + encodeURIComponent(p.name) + '&copy=staff' }));
       } catch (e) { return htmlResponse('<p style="font-family:Arial">Could not build it: ' + rEsc(String(e && e.message || e)) + '</p>'); }
     }
     // Read-only (owner view): can Roubler tell us start dates, birthdays and real clock-in times? Used to plan
