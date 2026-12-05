@@ -636,15 +636,19 @@ async function fillCardSplit(){
   const key = el.dataset.range, [from,to] = key.split(':');
   const data = await getCafeSplit(from,to);
   const el2 = document.getElementById('cardSplit'); if(!el2 || el2.dataset.range!==key || !data) return;
-  const p = splitPcts(data.days), f = (x)=> x==null ? '–' : x.toFixed(1)+'%';
+  // Front of house and kitchen are each their own wages ÷ ALL the sales, so the two add up to the all-staff figure.
+  const sum = (f)=> data.days.reduce((t,d)=>t+(f(d)||0),0), sales = sum(d=>d.sales);
+  const all = sales>0 ? sum(d=>d.wages)/sales*100 : null, foh = sales>0 ? sum(d=>d.foh)/sales*100 : null, kit = sales>0 ? sum(d=>d.kitchenWages)/sales*100 : null;
+  const f = (x)=> x==null ? '–' : x.toFixed(1)+'%';
   const target = parseFloat((localStorage.getItem('vd_wagetarget')||'').replace(/[^0-9.]/g,''));
   const col = (x)=> (x==null || isNaN(target)) ? 'inherit' : (x > target ? 'var(--warn)' : 'var(--good)');
-  const line = (label, val, tip, c)=> '<div style="display:flex;justify-content:space-between;gap:8px" title="'+tip+'"><span>'+label+'</span><b style="color:'+(c||'inherit')+'">'+val+'</b></div>';
-  const html = '<div style="margin-top:8px;display:grid;gap:3px;font-size:13px">'+
-    line('All staff', f(p.all), 'All wages ÷ all sales', col(p.all))+
-    line('Front of house', f(p.foh), 'Front of house wages ÷ (sales without kitchen food)')+
-    line('Kitchen', f(p.kit), 'Kitchen wages ÷ kitchen food sales')+'</div>'+
-    ((p.foh==null || p.kit==null) ? '<div style="font-size:11px;color:var(--muted);margin-top:4px">Front and kitchen need Square item sales (since 17 Nov).</div>' : '');
+  const line = (label, val, tip, c, dot)=> '<div style="display:flex;justify-content:space-between;gap:8px" title="'+tip+'"><span>'+(dot ? '<span style="color:'+dot+'">●</span> ' : '')+label+'</span><b style="color:'+(c||'inherit')+'">'+val+'</b></div>';
+  const tot = (foh||0)+(kit||0) || 1;
+  const html = '<div style="display:flex;height:7px;border-radius:4px;overflow:hidden;margin:8px 0 6px"><div style="width:'+((foh||0)/tot*100).toFixed(1)+'%;background:#3b82f6"></div><div style="width:'+((kit||0)/tot*100).toFixed(1)+'%;background:#f59e0b"></div></div>'+
+    '<div style="display:grid;gap:3px;font-size:13px">'+
+    line('All staff', f(all), 'All wages ÷ all sales', col(all))+
+    line('Front of house', f(foh), 'Front of house wages ÷ all sales', null, '#3b82f6')+
+    line('Kitchen', f(kit), 'Kitchen wages ÷ all sales', null, '#f59e0b')+'</div>';
   CAFE_CARD[key] = html; el2.innerHTML = html;
 }
 
