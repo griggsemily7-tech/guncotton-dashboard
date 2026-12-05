@@ -23,6 +23,14 @@ ROUBLER_GRAPHQL_URL = "https://app.roubler.com.au/graphql"
 # Weekly report email settings (plain text, not secret). The email sender's address and secret phrase stay as Cloudflare secrets.
 PUBLIC_URL = "https://guncotton-dashboard.griggsemily7.workers.dev"
 REPORT_EMAIL_TO = "griggsemily7@gmail.com, info@guncottoncoffee.com.au"
+# Staff reminders (performance reviews + birthdays). Separate several addresses with commas.
+# Gun Cotton cafe staff go to Mary and Ian; Doughgirlz staff go to Emily. Left blank = sent to REPORT_EMAIL_TO above.
+GC_PEOPLE_EMAIL_TO = "info@guncottoncoffee.com.au, admin@emjayscoffee.com.au"
+DG_PEOPLE_EMAIL_TO = "griggsemily7@gmail.com"
+
+# Schedules (Cloudflare uses UTC): weekly report Monday 6:00am Brisbane, staff reminders 6:15am Brisbane every day.
+[triggers]
+crons = ["0 20 * * 0", "15 20 * * *"]
 
 # Holds the Roubler login so only one thing can ever renew it at a time (Roubler's refresh tokens are single-use).
 [[durable_objects.bindings]]
