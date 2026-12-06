@@ -803,13 +803,17 @@ function applyCartSplit(rows, windows, outFor) {
     const w = id && windows[id + '|' + day];
     const st = new Date(r.startTime).getTime(), en = r.endTime ? new Date(r.endTime).getTime() : 0;
     if (!w || !w.length || !(en > st)) { out.push(r); return; }
+    // Anyone on the Cart starts at Doughgirlz: if this row began before the Cart hours (e.g. clocked in at 7:25 for an 8am Cart shift),
+    // that early time is Doughgirlz too, not the cafe. Only the first Cart block of the day is stretched back like this.
+    let stretched = false;
+    const wx = w.slice().sort((x, y) => x[0] - y[0]).map(([a, b]) => { if (!stretched && a > st && a < en) { stretched = true; return [st, b]; } return [a, b]; });
     const cuts = [st, en];
-    w.forEach(([a, b]) => { if (a > st && a < en) cuts.push(a); if (b > st && b < en) cuts.push(b); });
+    wx.forEach(([a, b]) => { if (a > st && a < en) cuts.push(a); if (b > st && b < en) cuts.push(b); });
     cuts.sort((a, b) => a - b);
     const rest = outFor(r);
     for (let k = 0; k < cuts.length - 1; k++) {
       const a = cuts[k], b = cuts[k + 1]; if (!(b > a)) continue;
-      const mid = (a + b) / 2, inside = w.some(([x, y]) => mid >= x && mid < y), share = (b - a) / (en - st);
+      const mid = (a + b) / 2, inside = wx.some(([x, y]) => mid >= x && mid < y), share = (b - a) / (en - st);
       out.push({ ...r, startTime: new Date(a).toISOString(), endTime: new Date(b).toISOString(), hours: (r.hours || 0) * share, cost: r.cost == null ? null : r.cost * share,
         frac: r.kind === 'shift' ? Math.max(0, Math.min(1, (now - a) / (b - a))) : r.frac, _ov: inside ? { venue: 'doughgirlz', section: null } : rest, _open: !!r._open && b === en, _forgot: !!r._forgot && b === en });
     }
@@ -886,7 +890,7 @@ function spreadHourly(map, r, total, day) {
 }
 async function roublerWages(env, from, to) {
   const incToday = to >= toBrisbane(new Date()).dateStr;
-  return cached(env, 'rbw50:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
+  return cached(env, 'rbw51:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
     const token = await roublerRefresh(env);
     const today = toBrisbane(new Date()).dateStr;
     const start = from + 'T00:00:00+10:00', end = to + 'T23:59:59+10:00';
@@ -1105,7 +1109,7 @@ async function roublerEmployeeList(env, token) {
 const KITCHEN_FOOD_RE = /kitchen|kids?\s*food|^food$|breakfast|lunch|dinner|all\s*day|special|^sides?$|focaccia|smoothie\s*bowl|open\s*food/i;
 async function rosterForecast(env, venue, days) {
   const today = toBrisbane(new Date()).dateStr, from = addDaysStr(today, 1), to = addDaysStr(today, days);
-  return cached(env, 'rfc9:' + venue + ':' + from + ':' + days, 300, async () => {
+  return cached(env, 'rfc10:' + venue + ':' + from + ':' + days, 300, async () => {
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
