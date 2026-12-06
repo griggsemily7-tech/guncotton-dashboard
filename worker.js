@@ -725,6 +725,9 @@ const VENUE_OVERRIDES = [
 ];
 // Days someone was rostered (or has a timesheet) but did NOT work, so they shouldn't count in the wages. The cleanest fix is
 // to remove the shift or timesheet in Roubler; this is for when that isn't done.
+// Someone who finished (e.g. sent home early) but Roubler has no clock-out for them today. Counted only until this time, Brisbane time, on that date.
+const FINISHED_AT = [
+];
 const NOT_WORKED = [
   { name: 'jacinta borges', from: '2026-11-10', to: '2026-11-10' },
   { name: 'jamey bartholomew', from: '2026-11-14', to: '2026-11-15' },   // spelled "Jamey" in Roubler
@@ -808,7 +811,7 @@ function applyCartSplit(rows, windows, outFor) {
       const a = cuts[k], b = cuts[k + 1]; if (!(b > a)) continue;
       const mid = (a + b) / 2, inside = w.some(([x, y]) => mid >= x && mid < y), share = (b - a) / (en - st);
       out.push({ ...r, startTime: new Date(a).toISOString(), endTime: new Date(b).toISOString(), hours: (r.hours || 0) * share, cost: r.cost == null ? null : r.cost * share,
-        frac: r.kind === 'shift' ? Math.max(0, Math.min(1, (now - a) / (b - a))) : r.frac, _ov: inside ? { venue: 'doughgirlz', section: null } : rest });
+        frac: r.kind === 'shift' ? Math.max(0, Math.min(1, (now - a) / (b - a))) : r.frac, _ov: inside ? { venue: 'doughgirlz', section: null } : rest, _open: !!r._open && b === en, _forgot: !!r._forgot && b === en });
     }
   });
   return out;
@@ -883,7 +886,7 @@ function spreadHourly(map, r, total, day) {
 }
 async function roublerWages(env, from, to) {
   const incToday = to >= toBrisbane(new Date()).dateStr;
-  return cached(env, 'rbw49:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
+  return cached(env, 'rbw50:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
     const token = await roublerRefresh(env);
     const today = toBrisbane(new Date()).dateStr;
     const start = from + 'T00:00:00+10:00', end = to + 'T23:59:59+10:00';
@@ -900,7 +903,7 @@ async function roublerWages(env, from, to) {
     const clocksP = inclToday ? roublerGraphQL(env, { operationName: 'Cl', query: 'query Cl($s: DateTime, $e: DateTime) { clocks(startTime: $s, endTime: $e) { clockStatus employeeId timeServer } }' }, { s: today + 'T00:00:00+10:00', e: new Date().toISOString() }, token).catch(() => null) : Promise.resolve(null);
     const [emp, ts, shRes, payRates, roster, clocksRes] = await Promise.all([empP, tsP, shP, roublerPayRunRates(env, token), rosterP, clocksP]);
     const clocksOk = !!(clocksRes && clocksRes.data && Array.isArray(clocksRes.data.clocks));
-    const clockedIn = new Set(((clocksOk && clocksRes.data.clocks) || []).filter((c) => /in/i.test(c.clockStatus || '')).map((c) => String(c.employeeId)));
+    let clockedIn = new Set();   // filled in below, once we know each profile's name
     // Rostered cost per hour for each person on each day: used for timesheets Roubler hasn't costed yet
     // (not approved), since the roster for that same shift usually is costed.
     const rosterRate = {};
@@ -909,9 +912,9 @@ async function roublerWages(env, from, to) {
       const k = x.employee.id + '|' + toBrisbane(new Date(x.startTime)).dateStr;
       const y = rosterRate[k] || (rosterRate[k] = { c: 0, h: 0 }); y.c += x.cost / 100; y.h += x.hours;
     });
-    const mainPos = {}, info = {};
+    const mainPos = {}, info = {}, nameOf = {};
     ((emp && emp.data && emp.data.employees) || []).forEach((e) => {
-      mainPos[e.id] = e.position && e.position.name;
+      mainPos[e.id] = e.position && e.position.name; nameOf[e.id] = nameKey(e.fullName);
       // Only the birth date's year/month/day is used, to work out if someone is under 18.
       // Roubler pay type 2 = salary. (Pay basis alone isn't enough: some casuals have an annual figure entered.)
       info[e.id] = { setup: PERSON_RATES[nameKey(e.fullName)] || null, salaried: e.payType === 2, payRate: e.payRate, level: e.payLevel && e.payLevel.id, dob: e.person && e.person.dateOfBirth ? String(e.person.dateOfBirth).slice(0, 10) : null };
@@ -923,6 +926,8 @@ async function roublerWages(env, from, to) {
       const [y, m, dd] = d.split('-').map(Number), [Y, M, D] = dateStr.split('-').map(Number);
       return (Y - y - ((M < m || (M === m && D < dd)) ? 1 : 0)) < 18;
     };
+    const nk = (id) => nameOf[String(id)] || String(id);   // one key per PERSON (some people have two Roubler profiles)
+    clockedIn = new Set(((clocksOk && clocksRes.data.clocks) || []).filter((c) => /in/i.test(c.clockStatus || '')).map((c) => nk(c.employeeId)));
     let rows = ((ts && ts.data && ts.data.timesheets) || []).map((t) => ({ ...t, kind: 'timesheet' }))
       // A timesheet counts on the day it STARTED. Roubler also returns timesheets that merely overlap the dates asked for,
       // e.g. one left open from yesterday (someone forgot to clock out) that runs into today. Without this, that long
@@ -958,14 +963,16 @@ async function roublerWages(env, from, to) {
       const evs = (clocksRes.data.clocks || []).filter((c) => c.timeServer && /^clock(in|out)$/i.test(c.clockStatus || '')).sort((a, b) => String(a.timeServer).localeCompare(String(b.timeServer)));
       const open = {}, iv = {};
       evs.forEach((c) => {
-        const id = String(c.employeeId), t = new Date(c.timeServer).getTime();
+        const id = nk(c.employeeId), t = new Date(c.timeServer).getTime();
         if (/^clockin$/i.test(c.clockStatus)) { if (open[id] == null) open[id] = t; }
         else if (open[id] != null) { (iv[id] = iv[id] || []).push({ st: open[id], en: t }); delete open[id]; }
       });
+      // Finish times that Roubler didn't record (someone sent home, the clock-out missed): see FINISHED_AT.
+      FINISHED_AT.filter((f) => f.date === today).forEach((f) => { const k = nameKey(f.name); if (open[k] != null) { (iv[k] = iv[k] || []).push({ st: open[k], en: new Date(f.date + 'T' + f.time + ':00+10:00').getTime() }); delete open[k]; } });
       Object.keys(open).forEach((id) => { (iv[id] = iv[id] || []).push({ st: open[id], en: null }); });
       const nowMs = Date.now(), kept = [], byPerson = {};
       rows.forEach((r) => {
-        const id = r.employee && String(r.employee.id);
+        const id = r.employee && nk(r.employee.id);
         if (r.kind === 'shift' && id && iv[id]) (byPerson[id] = byPerson[id] || []).push(r); else kept.push(r);
       });
       Object.entries(byPerson).forEach(([id, shifts]) => {
@@ -1025,7 +1032,7 @@ async function roublerWages(env, from, to) {
       if (r._ov) cls = { venue: r._ov.venue, section: r._ov.venue === 'guncotton' ? (r._ov.section || 'foh') : null };
       // Today: rostered, their shift started over an hour ago, and they haven't clocked in. They're still COUNTED (people
       // often forget to clock in), but flagged so it's easy to spot, in the staff table and in the note under it.
-      if (r.kind === 'shift' && clocksOk && !clockedIn.has(String(id)) && Date.now() > new Date(r.startTime).getTime() + 60 * 60000) {
+      if (r.kind === 'shift' && clocksOk && !clockedIn.has(nk(id)) && Date.now() > new Date(r.startTime).getTime() + 60 * 60000) {
         const list = (notClocked[cls.venue] = notClocked[cls.venue] || {});
         const nm = (r.employee && r.employee.fullName || 'Unknown').replace(/\s+/g, ' ').trim();
         list[nm] = (list[nm] || 0) + (r.hours || 0);
@@ -2157,374 +2164,9 @@ async function sendWeeklyReport(env, weekStart, opts) {
   return { ok: true, week, to, via, emails: parts.length, sizesKB: sizes, attached: attachments.map((a) => a.filename), pdfNote };
 }
 
-
-/* ================= Staff reminders: performance reviews (every 3 months from start date) and birthdays =================
-   Runs every morning (see [triggers] in wrangler.toml). Gun Cotton cafe staff go to GC_PEOPLE_EMAIL_TO, Doughgirlz staff
-   go to DG_PEOPLE_EMAIL_TO (either falls back to REPORT_EMAIL_TO if not set). Each reminder is only ever sent once. */
-const PEOPLE_CRON = '15 20 * * *';   // 6:15am Brisbane every day (must match wrangler.toml)
-const REVIEW_EVERY_MONTHS = 3;
-const REVIEW_LEAD_DAYS = 7;     // email this many days before a review
-const BIRTHDAY_LEAD_DAYS = [14, 7];   // birthday emails go this many days before (two reminders, so there's time to get a present)
-// No reminders for these people (full names, any capitals). Directors, plus anyone whose position says director/owner.
-const PEOPLE_SKIP = ['ian griggs', 'emily griggs'];
-const LATE_MINS = 5;            // clocking in more than this many minutes after the rostered start counts as late
-const P_VENUE_LABEL = { guncotton: 'Gun Cotton Cafe', doughgirlz: 'Doughgirlz Bakehouse' };
-
-const pNorm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
-const brisDay = (ms) => new Date(ms + 10 * 3600000).toISOString().slice(0, 10);   // Queensland has no daylight saving
-const pTodayStr = () => brisDay(Date.now());
-const dayMs = (d) => Date.parse(d + 'T00:00:00+10:00');
-const daysBetween = (a, b) => Math.round((dayMs(b) - dayMs(a)) / 86400000);
-function addMonthsStr(d, n) {
-  const [y, m, dd] = d.split('-').map(Number), t = new Date(Date.UTC(y, m - 1 + n, 1));
-  const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
-  t.setUTCDate(Math.min(dd, last)); return t.toISOString().slice(0, 10);
-}
-const pDate = (d, long) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', long ? { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' } : { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
-const monthsBetween = (a, b) => { const [y1, m1, d1] = a.split('-').map(Number), [y2, m2, d2] = b.split('-').map(Number); return (y2 - y1) * 12 + (m2 - m1) - (d2 < d1 ? 1 : 0); };
-const tenureText = (start, on) => { const m = monthsBetween(start, on); if (m < 1) return 'less than a month'; const y = Math.floor(m / 12), r = m % 12; return [y ? y + (y === 1 ? ' year' : ' years') : '', r ? r + (r === 1 ? ' month' : ' months') : ''].filter(Boolean).join(' '); };
-
-function nextReview(start, today) {
-  let k = 1, d = addMonthsStr(start, REVIEW_EVERY_MONTHS);
-  while (d < today) { k++; d = addMonthsStr(start, REVIEW_EVERY_MONTHS * k); }
-  return { date: d, number: k, periodStart: addMonthsStr(start, REVIEW_EVERY_MONTHS * (k - 1)) };
-}
-function nextBirthday(dob, today) {
-  const by = +dob.slice(0, 4), md = dob.slice(5, 10), ty = +today.slice(0, 4);
-  const on = (y) => { const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; return y + '-' + (md === '02-29' && !leap ? '02-28' : md); };
-  let d = on(ty); if (d < today) d = on(ty + 1);
-  return { date: d, turning: +d.slice(0, 4) - by };
-}
-
-async function pFetchChunks(env, token, kind, from, to) {
-  // Roubler queries in 15-day pieces (keeps each answer small), joined back together.
-  const Q = {
-    ts: 'query Ts($s: DateTime!, $e: DateTime!) { timesheets(startTime: $s, endTime: $e, includePending: true) { startTime endTime hours status employee { id fullName } location { name } position { name } } }',
-    sh: 'query Sh($s: DateTime!, $e: DateTime!) { shifts(startTime: $s, endTime: $e) { startTime endTime published employee { id fullName } location { name } position { name } } }',
-    cl: 'query Cl($s: DateTime, $e: DateTime) { clocks(startTime: $s, endTime: $e) { clockStatus employeeId timeServer } }'
-  };
-  const parts = []; let a = from;
-  while (a <= to) { const b = addDaysStr(a, 14) < to ? addDaysStr(a, 14) : to; parts.push([a, b]); a = addDaysStr(b, 1); }
-  const res = await Promise.all(parts.map(([s, e]) => roublerGraphQL(env, { operationName: kind === 'ts' ? 'Ts' : kind === 'sh' ? 'Sh' : 'Cl', query: Q[kind] }, { s: s + 'T00:00:00+10:00', e: e + 'T23:59:59+10:00' }, token)
-    .then((d) => (d && d.data && (d.data.timesheets || d.data.shifts || d.data.clocks)) || []).catch(() => [])));
-  return [].concat(...res);
-}
-
-// Everything the reminders need, in one go: staff list plus ~3 months of shifts, timesheets and clock-ins (and 3 weeks ahead).
-async function loadPeopleData(env) {
-  const token = await roublerRefresh(env), today = pTodayStr(), from = addDaysStr(today, -100), ahead = addDaysStr(today, 21);
-  const [empD, ts, sh, cl] = await Promise.all([
-    roublerGraphQL(env, { operationName: 'PE', query: 'query PE { employees { id fullName status startDate anniversaryDate location { name } position { name } person { firstName preferredName dateOfBirth gender } } }' }, {}, token),
-    pFetchChunks(env, token, 'ts', from, today), pFetchChunks(env, token, 'sh', from, ahead), pFetchChunks(env, token, 'cl', from, today)
-  ]);
-  const emps = (empD && empD.data && empD.data.employees) || [];
-  const byEmp = (rows, idOf) => { const m = {}; rows.forEach((r) => { const id = String(idOf(r) || ''); if (id) (m[id] = m[id] || []).push(r); }); return m; };
-  const tsBy = byEmp(ts, (r) => r.employee && r.employee.id), shBy = byEmp(sh, (r) => r.employee && r.employee.id), clBy = byEmp(cl, (r) => r.employeeId);
-  const nowMs = Date.now(), recentCut = Date.parse(addDaysStr(today, -42) + 'T00:00:00+10:00');
-  const people = [], roster = [];
-  let picks = {}; try { picks = JSON.parse(await env.TOKENS.get('people:venues') || '{}') || {}; } catch (e) {}
-  emps.forEach((e) => {
-    const id = String(e.id), name = e.fullName || '', p = e.person || {};
-    const pos = (e.position && e.position.name) || '';
-    if (PEOPLE_SKIP.includes(pNorm(name)) || ROUBLER_DIRECTORS.includes(pNorm(name)) || /director|owner/i.test(pos)) return;
-    const myTs = tsBy[id] || [], mySh = shBy[id] || [];
-    // Current staff = worked or rostered in the last 6 weeks, or rostered in the next 3 weeks.
-    const active = myTs.some((r) => Date.parse(r.startTime) >= recentCut) || mySh.some((r) => Date.parse(r.startTime) >= recentCut);
-    if (!active) return;
-    // Venue: wherever most of their hours were (same rules as the wages split); roasters are left out.
-    const hrs = {}; myTs.forEach((r) => { const c = roublerClassify(r.location && r.location.name, r.position && r.position.name, pos, name); if (c) hrs[c.venue] = (hrs[c.venue] || 0) + (r.hours || 0); });
-    let venue = Object.keys(hrs).sort((a, b) => hrs[b] - hrs[a])[0];
-    if (!venue) { const c = roublerClassify(e.location && e.location.name, pos, pos, name); venue = c && c.venue; }
-    const auto = venue || null;
-    if (picks[id]) venue = picks[id] === 'none' ? null : picks[id];   // what was ticked on the /staff-venues page wins
-    roster.push({ id, name, position: pos, auto, chosen: picks[id] || null, venue: venue || null });
-    if (!venue) return;
-    people.push({ id, name, first: p.preferredName || p.firstName || name.split(' ')[0], venue, position: pos, status: e.status, start: e.startDate || e.anniversaryDate || null,
-      dob: p.dateOfBirth ? String(p.dateOfBirth).slice(0, 10) : null, gender: p.gender || null, ts: myTs, sh: mySh, cl: (clBy[id] || []) });
-  });
-  return { today, people, nowMs, roster };
-}
-
-// Punctuality, reliability and hours for one person between two dates.
-function personStats(person, from, to, nowMs) {
-  const inR = (t) => { const d = brisDay(Date.parse(t)); return d >= from && d <= to; };
-  const shifts = person.sh.filter((s) => inR(s.startTime) && Date.parse(s.endTime || s.startTime) < nowMs).sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime));
-  const ts = person.ts.filter((t) => inR(t.startTime));
-  const ins = person.cl.filter((c) => c.clockStatus === 'ClockIn').map((c) => Date.parse(c.timeServer)), outs = person.cl.filter((c) => c.clockStatus === 'ClockOut').map((c) => Date.parse(c.timeServer));
-  const nearest = (arr, t, lo, hi) => { let best = null; arr.forEach((x) => { const d = (x - t) / 60000; if (d >= lo && d <= hi && (best === null || Math.abs(d) < Math.abs(best))) best = d; }); return best; };
-  const tsDays = new Set(ts.map((t) => brisDay(Date.parse(t.startTime))));
-  const rows = shifts.map((s) => {
-    const st = Date.parse(s.startTime), en = Date.parse(s.endTime || s.startTime);
-    const inD = nearest(ins, st, -120, 180), outD = s.endTime ? nearest(outs, en, -240, 240) : null, day = brisDay(st);
-    return { day, start: s.startTime, inMins: inD === null ? null : Math.round(inD), outMins: outD === null ? null : Math.round(outD), worked: inD !== null || tsDays.has(day) };
-  });
-  const matched = rows.filter((r) => r.inMins !== null), late = matched.filter((r) => r.inMins > LATE_MINS), early = matched.filter((r) => r.inMins <= 0);
-  const avg = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
-  const med = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y), m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-  const outsM = rows.filter((r) => r.outMins !== null);
-  const hours = ts.reduce((x, t) => x + (t.hours || 0), 0), weeks = Math.max(1, (daysBetween(from, to) + 1) / 7);
-  const last4From = addDaysStr(to, -27), hours4 = ts.filter((t) => brisDay(Date.parse(t.startTime)) >= last4From).reduce((x, t) => x + (t.hours || 0), 0);
-  const recentM = matched.filter((r) => r.day >= last4From), olderM = matched.filter((r) => r.day < last4From);
-  const dow = {}; ts.forEach((t) => { const k = new Date(Date.parse(t.startTime) + 36e6).toLocaleDateString('en-AU', { weekday: 'long', timeZone: 'UTC' }); dow[k] = (dow[k] || 0) + 1; });
-  const posC = {}; ts.forEach((t) => { const k = (t.position && t.position.name) || '—'; posC[k] = (posC[k] || 0) + 1; });
-  return {
-    from, to, rostered: rows.length, worked: rows.filter((r) => r.worked).length, timesheets: ts.length, hours, hoursPerWeek: hours / weeks, hoursPerWeek4: hours4 / 4,
-    matched: matched.length, avgIn: avg(matched.map((r) => r.inMins)), medianIn: med(matched.map((r) => r.inMins)),
-    earlyPct: matched.length ? early.length / matched.length : null, onTimePct: matched.length ? (matched.length - late.length) / matched.length : null,
-    late: late.map((r) => ({ day: r.day, mins: r.inMins })), noShows: rows.filter((r) => !r.worked).map((r) => r.day),
-    noClockIn: rows.filter((r) => r.worked && r.inMins === null).length,
-    leftEarly: outsM.filter((r) => r.outMins < -10).map((r) => ({ day: r.day, mins: -r.outMins })), stayedBack: outsM.filter((r) => r.outMins > 15).map((r) => ({ day: r.day, mins: r.outMins })),
-    avgOut: avg(outsM.map((r) => r.outMins)), recentAvgIn: avg(recentM.map((r) => r.inMins)), olderAvgIn: avg(olderM.map((r) => r.inMins)),
-    days: Object.entries(dow).sort((a, b) => b[1] - a[1]), positions: Object.entries(posC).sort((a, b) => b[1] - a[1])
-  };
-}
-const minsWord = (m) => { const a = Math.abs(Math.round(m)); return a + (a === 1 ? ' min' : ' mins'); };
-const inWord = (m) => m === null || m === undefined ? '—' : Math.round(m) === 0 ? 'right on time' : m < 0 ? minsWord(m) + ' early' : minsWord(m) + ' late';
-const pctW = (x) => x === null || x === undefined ? '—' : Math.round(x * 100) + '%';
-
-// Plain-English good points and things to talk about, worked out from the numbers.
-function reviewPoints(s, team, first) {
-  // Each point has the fact (t) and suggested words to say it (say). Wording stays curious, not accusing.
-  const n = first || 'they', good = [], talk = [];
-  const G = (t, say, you) => good.push({ t, say, you }), T = (t, say, you) => talk.push({ t, say, you });   // you = wording for the printed staff copy (null = leave it off that copy)
-  if (s.matched >= 3) {
-    if (s.avgIn <= -3 && s.onTimePct >= 0.9) G('Reliable starter: on average clocks in ' + minsWord(s.avgIn) + ' before their shift, and was on time for ' + pctW(s.onTimePct) + ' of shifts.',
-      'You\'re always here and ready before your shift starts. That makes a real difference to how the morning runs, and we notice it. Thank you.',
-      'You\'re consistently in and ready before your shift starts: on average ' + minsWord(s.avgIn) + ' early, and on time for ' + pctW(s.onTimePct) + ' of shifts.');
-    else if (s.onTimePct >= 0.9) G('On time for ' + pctW(s.onTimePct) + ' of shifts (typically ' + inWord(s.medianIn) + ').',
-      'You\'re really consistent with turning up on time, which means the team can count on you. Thanks for that.',
-      'You\'re on time for ' + pctW(s.onTimePct) + ' of your shifts. The team can count on you.');
-    if (team && team.avgIn !== null && s.avgIn !== null) {
-      if (s.avgIn < team.avgIn - 2) G('Arrives earlier than the team average (' + inWord(s.avgIn) + ' vs team ' + inWord(team.avgIn) + ').',
-        'You\'re one of the earliest in the team to arrive. It sets a great example for everyone else.',
-        'You\'re one of the earliest in the team to arrive, which sets a great example.');
-      else if (s.avgIn > team.avgIn + 3) T('Arrives later than the team average (' + inWord(s.avgIn) + ' vs team ' + inWord(team.avgIn) + ').',
-        'Most of the team are clocked in a few minutes before their shift so they\'re ready to go at start time. I\'d love you to aim for that too. Is there anything making that hard?',
-        'Start times: aim to be clocked in a few minutes before your shift, so you\'re ready to go right at start time.');
-    }
-    if (s.late.length >= 3 || (s.late.length >= 2 && s.late.length / s.matched >= 0.15)) {
-      const worst = s.late.reduce((a, b) => (b.mins >= a.mins ? b : a));
-      T('Late ' + s.late.length + ' times (more than ' + LATE_MINS + ' mins after the rostered start), on average ' + minsWord(s.late.reduce((x, r) => x + r.mins, 0) / s.late.length) + ' late. Latest was ' + minsWord(worst.mins) + ' on ' + pDate(worst.day) + '.',
-        'I\'ve noticed you\'ve been running late ' + (s.late.length >= 6 ? 'quite a bit' : 'a few times') + ' lately (' + s.late.length + ' times in the last few months). When someone\'s late, the rest of the team has to cover the setup or the rush. Is something going on, like transport, uni, or the start time not suiting you? Let\'s work out what would help. Going forward, can we agree that if you\'re running late you\'ll message the group before your shift starts?',
-        'Start times: you were more than ' + LATE_MINS + ' mins late on ' + s.late.length + ' shifts this period. Goal: clocked in and ready by your start time, and a message to the team before your shift if you\'re ever running late.');
-    } else if (s.late.length) T('Late ' + s.late.length + (s.late.length === 1 ? ' time' : ' times') + ' (' + s.late.map((r) => pDate(r.day) + ', ' + minsWord(r.mins)).join('; ') + '). Minor, but worth a mention.',
-      'Just a small one: there ' + (s.late.length === 1 ? 'was a day' : 'were a couple of days') + ' you were a bit late. Not a big deal overall, just keep an eye on it, and send a quick message if you\'re ever running behind.',
-      'Start times: ' + s.late.length + ' late ' + (s.late.length === 1 ? 'start' : 'starts') + ' this period. Mostly great, just keep an eye on it.');
-    if (s.recentAvgIn !== null && s.olderAvgIn !== null && s.recentAvgIn - s.olderAvgIn >= 4) T('Punctuality has slipped in the last 4 weeks (' + inWord(s.recentAvgIn) + ' on average, compared with ' + inWord(s.olderAvgIn) + ' before that).',
-      'You were really good with start times earlier on, but the last month or so it\'s slipped a bit. Has anything changed for you recently, like your schedule, travel or other commitments?',
-      'Start times have slipped a little over the last 4 weeks. Let\'s get back to how you started.');
-    if (s.recentAvgIn !== null && s.olderAvgIn !== null && s.olderAvgIn - s.recentAvgIn >= 4) G('Punctuality has improved in the last 4 weeks (' + inWord(s.recentAvgIn) + ' on average, compared with ' + inWord(s.olderAvgIn) + ' before that).',
-      'I can see you\'ve really improved with getting in on time this last month. That\'s great, keep it up.',
-      'Your start times have really improved over the last 4 weeks. Keep it up!');
-  }
-  if (s.rostered >= 4 && !s.noShows.length) G('Worked every one of their ' + s.rostered + ' rostered shifts: no gaps.',
-    'You haven\'t missed a single shift. That reliability is one of the most valuable things anyone can bring to the team.',
-    'You worked every one of your ' + s.rostered + ' rostered shifts this period.');
-  if (s.noShows.length) T(s.noShows.length + (s.noShows.length === 1 ? ' rostered shift' : ' rostered shifts') + ' with no clock-in or timesheet (' + s.noShows.slice(0, 6).map((d) => pDate(d)).join(', ') + (s.noShows.length > 6 ? '…' : '') + '). Check first: these may have been swaps, leave or sick days.',
-    '(Only if you\'ve checked these weren\'t swaps or approved leave.) There ' + (s.noShows.length === 1 ? 'was a shift' : 'were a few shifts') + ' you were rostered for but didn\'t work. Can you talk me through what happened? If you can\'t make a shift, the earlier you tell us the easier it is to find cover.',
-    null);
-  if (s.noClockIn >= 3) T('Forgot to clock in on ' + s.noClockIn + ' shifts they worked (timesheet entered without a clock-in).',
-    'A few times you\'ve forgotten to clock in, which means someone has to fix your timesheet so you get paid properly. Can you make clocking in the first thing you do when you arrive?',
-    'Clocking in: ' + s.noClockIn + ' shifts were worked without clocking in. Make it the first thing you do when you arrive, so your pay is always right.');
-  if (s.leftEarly.length >= 3) T('Clocked out more than 10 mins before the rostered finish ' + s.leftEarly.length + ' times.',
-    'I noticed you\'ve clocked off before your rostered finish a few times. Were you sent home early, or was there something else going on? If you need to leave early, just check with whoever is running the shift first.',
-    'Finish times: you clocked out before your rostered finish ' + s.leftEarly.length + ' times. Please check with whoever is running the shift before leaving early.');
-  if (s.stayedBack.length >= 3) T('Stayed back more than 15 mins past the rostered finish ' + s.stayedBack.length + ' times. Worth asking if it\'s workload, side work, or the roster needs adjusting (it also adds to wages).',
-    'Thanks for staying back when it\'s needed, we see that. I want to make sure you\'re not regularly finishing late, though. Is the close or side work taking longer than the time you\'re rostered for? If so, we might need to change the roster or how the jobs are split.',
-    'Finish times: you stayed more than 15 mins past your finish ' + s.stayedBack.length + ' times. Thanks! Let us know if close or side jobs regularly need more time than you\'re rostered for.');
-  if (s.hoursPerWeek > 0 && s.hoursPerWeek4 > s.hoursPerWeek * 1.3 && s.hoursPerWeek4 - s.hoursPerWeek > 3) G('Picking up more hours lately (' + s.hoursPerWeek4.toFixed(1) + ' hrs/week over the last 4 weeks vs ' + s.hoursPerWeek.toFixed(1) + ' over the period).',
-    'You\'ve been picking up a lot more shifts lately. Thank you for jumping in. Are you happy with the hours you\'re doing, or is it too much?',
-    'You\'ve picked up extra shifts lately (' + s.hoursPerWeek4.toFixed(1) + ' hrs a week over the last 4 weeks). Thank you for jumping in.');
-  if (s.hoursPerWeek > 0 && s.hoursPerWeek4 < s.hoursPerWeek * 0.7 && s.hoursPerWeek - s.hoursPerWeek4 > 3) T('Fewer hours lately (' + s.hoursPerWeek4.toFixed(1) + ' hrs/week over the last 4 weeks vs ' + s.hoursPerWeek.toFixed(1) + ' over the period). Check availability.',
-    'Your hours have dropped a bit this last month. Is that what you want, or would you like more shifts? Has your availability changed?',
-    'Your hours have dropped a bit lately. Let us know if your availability has changed or you\'d like more shifts.');
-  return { good, talk };
-}
-
-// The copy to print and go through WITH the person: friendly wording, their own numbers, goals and sign-off. No script, age or team comparisons.
-function renderStaffReviewDoc(person, review, s, team, today) {
-  const first = person.first || String(person.name).split(' ')[0], pts = reviewPoints(s, team, first);
-  const good = pts.good.filter((x) => x.you).map((x) => x.you), work = pts.talk.filter((x) => x.you).map((x) => x.you);
-  const lines = (n) => Array.from({ length: n }, () => '<div class="ln"></div>').join('');
-  const ul = (a, extra) => (a.length ? '<ul>' + a.map((x) => '<li>' + rEsc(x) + '</li>').join('') + '</ul>' : '') + lines(extra);
-  const tile = (big, small) => '<div class="tile"><div class="big">' + rEsc(big) + '</div><div class="sm">' + rEsc(small) + '</div></div>';
-  const next = addMonthsStr(review.date, REVIEW_EVERY_MONTHS);
-  return '<!doctype html><html><head><meta charset="utf-8"><title>Review · ' + rEsc(person.name) + '</title><style>' +
-    '@page{size:A4;margin:14mm}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{font-family:Arial,Helvetica,sans-serif;color:#1f2937;font-size:13px;line-height:1.45;margin:0}.wrap{max-width:740px;margin:0 auto;padding:18px}' +
-    '.brand{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#6b7280}h1{font-size:24px;margin:2px 0 0}.sub{color:#4b5563;margin-bottom:12px}' +
-    'h2{font-size:15px;margin:18px 0 6px;padding-bottom:4px;border-bottom:2px solid #1f2937}section{break-inside:avoid;page-break-inside:avoid}' +
-    '.tiles{display:flex;gap:8px;margin:10px 0}.tile{flex:1;border:1px solid #d1d5db;border-radius:8px;padding:8px 10px;text-align:center}.big{font-size:20px;font-weight:bold}.sm{font-size:11px;color:#6b7280}' +
-    'ul{margin:4px 0 6px 18px;padding:0}li{margin:4px 0}.ln{border-bottom:1px solid #9ca3af;height:24px}.meta td{padding:2px 14px 2px 0;font-size:13px}.meta td:first-child{color:#6b7280}' +
-    '.sig{display:flex;gap:24px;margin-top:10px}.sig div{flex:1}.sig .ln{height:34px}.noprint{font-size:13px;background:#eef2ff;padding:10px 14px;border-radius:8px;margin-bottom:12px}@media print{.noprint{display:none}.wrap{padding:0}body{font-size:12px}h2{margin:11px 0 5px}.ln{height:20px}.sig .ln{height:28px}.tiles{margin:6px 0}}</style></head><body><div class="wrap">' +
-    '<div class="noprint">This is the copy to print and go through with ' + rEsc(first) + '. Use your browser\'s <b>Print</b> (or Save as PDF). <a href="#" onclick="window.print();return false">Print now</a></div>' +
-    '<div class="brand">' + rEsc(P_VENUE_LABEL[person.venue]) + ' · Performance review</div><h1>' + rEsc(person.name) + '</h1><div class="sub">' + rEsc(person.position || '') + '</div>' +
-    '<table class="meta"><tr><td>Review</td><td><b>' + (review.number * REVIEW_EVERY_MONTHS) + '-month review</b></td><td>Date</td><td><b>' + rEsc(pDate(review.date, true)) + '</b></td></tr>' +
-    '<tr><td>With us since</td><td><b>' + rEsc(pDate(person.start, true)) + '</b></td><td>Period</td><td><b>' + rEsc(pDate(s.from) + ' – ' + pDate(s.to)) + '</b></td></tr></table>' +
-    '<section><h2>Your numbers this period</h2><div class="tiles">' +
-      tile(s.worked + ' / ' + s.rostered, 'shifts worked') + tile(pctW(s.onTimePct), 'on time (within ' + LATE_MINS + ' mins)') + tile(s.medianIn === null ? '—' : inWord(s.medianIn), 'usual clock-in vs start') + tile(s.hoursPerWeek.toFixed(1), 'average hours a week') +
-    '</div></section>' +
-    '<section><h2>What\'s going well</h2>' + ul(good, good.length ? 2 : 3) + '</section>' +
-    '<section><h2>Things to work on</h2>' + ul(work, work.length ? 1 : 3) + '</section>' +
-    '<section><h2>Your thoughts</h2><div style="color:#6b7280">What do you enjoy most? Is there anything that would make your shifts easier?</div>' + lines(3) + '</section>' +
-    '<section><h2>Goals for the next ' + REVIEW_EVERY_MONTHS + ' months</h2>' + [1, 2, 3].map((i) => '<div style="display:flex;gap:8px;align-items:flex-end"><b>' + i + '.</b><div class="ln" style="flex:1"></div></div>').join('') + '</section>' +
-    '<section><h2>Training or support we\'ll give you</h2>' + lines(2) + '</section>' +
-    '<section><h2>Sign-off</h2><div class="sig"><div><div class="ln"></div><div class="sm">' + rEsc(person.name) + ' · signature &amp; date</div></div><div><div class="ln"></div><div class="sm">Manager · signature &amp; date</div></div></div>' +
-    '<p style="margin-top:14px">Next review: <b>around ' + rEsc(pDate(next, true)) + '</b></p></section>' +
-    '</div></body></html>';
-}
-
-function teamAverages(people, venue, from, to, nowMs) {
-  const all = []; people.filter((p) => p.venue === venue).forEach((p) => { const s = personStats(p, from, to, nowMs); if (s.matched >= 3) all.push(s.avgIn); });
-  return { avgIn: all.length ? all.reduce((a, b) => a + b, 0) / all.length : null, n: all.length };
-}
-
-function renderReviewDoc(person, review, s, team, today, opts) {
-  const first = person.first || String(person.name).split(' ')[0], pts = reviewPoints(s, team, first), age = person.dob ? nextBirthday(person.dob, today).turning - (nextBirthday(person.dob, today).date === today ? 0 : 1) : null;
-  const li = (a, empty) => a.length ? '<ul>' + a.map((x) => '<li>' + rEsc(x.t) + '<div class="say">You could say: “' + rEsc(x.say) + '”</div></li>').join('') + '</ul>' : '<p class="muted">' + empty + '</p>';
-  const tenureNow = tenureText(person.start, review.date), first3 = review.number === 1;
-  const script = [
-    ['Open (keep it relaxed)', 'Thanks for sitting down with me, ' + first + '. This is just our regular ' + REVIEW_EVERY_MONTHS + '-monthly catch-up, nothing to stress about. ' + (first3 ? 'You\'ve been with us about three months now, so I wanted to see how you\'re finding it.' : 'You\'ve been with us ' + tenureNow + ' now. I want to hear how things are going for you, share a few things we\'ve noticed, and set some goals for the next few months.')],
-    ['Ask first, listen', 'How are you finding work at the moment? What\'s your favourite part of the job, and is there anything that\'s frustrating you or making shifts harder?'],
-    ['Praise (be specific)', pts.good.length ? 'Start with the good stuff below, in your own words. Specific praise lands better than "you\'re doing great".' : 'Think of one or two specific things they do well (customer service, coffee quality, teamwork, cleaning) and say them first.'],
-    ['Talk about what could be better', pts.talk.length ? 'Raise the points below one at a time. Describe what you\'ve seen, ask why, then agree what happens next. Keep it about the behaviour, not the person.' : 'Nothing was flagged from the roster. Is there anything from the floor you want to raise (speed, upselling, cleaning, phone use)?'],
-    ['Set goals', 'What\'s one or two things you\'d like to get better at, or learn, before we catch up again in ' + REVIEW_EVERY_MONTHS + ' months? (For example: learning coffee, opening or closing, training someone new, more hours.)'],
-    ['Close', 'Is there anything you need from us, like training, roster changes or anything at all? Thanks again, ' + first + '. We really appreciate having you on the team.']
-  ].map((x) => '<div class="step"><b>' + rEsc(x[0]) + '</b><div>' + rEsc(x[1]) + '</div></div>').join('');
-  const row = (k, v) => '<tr><td>' + rEsc(k) + '</td><td><b>' + rEsc(v) + '</b></td></tr>';
-  const lateRows = s.late.slice(-12).map((r) => '<tr><td>' + rEsc(pDate(r.day)) + '</td><td>' + rEsc(minsWord(r.mins)) + ' late</td></tr>').join('');
-  return '<!doctype html><html><head><meta charset="utf-8"><title>Performance review · ' + rEsc(person.name) + '</title><style>' +
-    '@page{size:A4;margin:14mm}body{font-family:Arial,Helvetica,sans-serif;color:#1f2937;font-size:13px;line-height:1.45;margin:0}.wrap{max-width:760px;margin:0 auto;padding:20px}' +
-    'h1{font-size:22px;margin:0 0 2px}h2{font-size:15px;margin:22px 0 6px;padding-bottom:4px;border-bottom:2px solid #e5e7eb}.muted{color:#6b7280}' +
-    'table{border-collapse:collapse;width:100%}td{padding:5px 8px;border-bottom:1px solid #f1f5f9;vertical-align:top}td:first-child{color:#4b5563;width:55%}' +
-    '.good li::marker{color:#059669}.talk li::marker{color:#d97706}ul{margin:4px 0 0 18px;padding:0}li{margin:3px 0}.box{border:1px solid #d1d5db;border-radius:6px;min-height:70px;margin:6px 0 12px;padding:8px}' +
-    '.say{color:#374151;font-style:italic;background:#f8fafc;border-left:3px solid #cbd5e1;padding:4px 8px;margin:4px 0 8px}.step{margin:8px 0;padding:8px 10px;border:1px solid #e5e7eb;border-radius:6px}.step div{margin-top:2px}' +
-    '.tag{display:inline-block;background:#eef2ff;color:#3730a3;border-radius:10px;padding:2px 10px;font-size:12px;margin-right:6px}</style></head><body><div class="wrap">' +
-    '<div style="background:#fef3c7;color:#92400e;border-radius:6px;padding:8px 12px;margin-bottom:12px;font-size:12px"><b>For you only: your prep notes.</b> Print the separate <b>staff copy</b> to go through with ' + rEsc(first) + ' in the meeting.' + (opts && opts.staffLink ? ' <a href="' + rEsc(opts.staffLink) + '">Open the staff copy</a>' : '') + '</div>' +
-    '<h1>' + rEsc(person.name) + '</h1><div class="muted">' + rEsc(P_VENUE_LABEL[person.venue]) + ' · ' + rEsc(person.position || '') + '</div>' +
-    '<p><span class="tag">Review ' + review.number + ' (' + (review.number * REVIEW_EVERY_MONTHS) + ' months)</span><span class="tag">Due ' + rEsc(pDate(review.date, true)) + '</span></p>' +
-    '<table>' + row('Started', pDate(person.start, true) + ' (' + tenureText(person.start, review.date) + ' by the review)') + (age !== null ? row('Age', String(age)) : '') +
-    row('Period covered', pDate(s.from) + ' – ' + pDate(s.to) + (s.to < review.date ? ' (to the day this was made)' : '')) + '</table>' +
-    '<h2>How to run the conversation</h2><p class="muted">A rough script. Use your own words.</p>' + script +
-    '<h2>Worth praising</h2><div class="good">' + li(pts.good, 'Nothing stood out from the roster data. Add your own below.') + '</div>' +
-    '<h2>Worth talking about</h2><div class="talk">' + li(pts.talk, 'Nothing flagged from the roster data.') + '</div>' +
-    '<h2>Punctuality</h2><table>' +
-    row('Typical clock-in vs rostered start', inWord(s.medianIn)) + row('Average clock-in vs rostered start', inWord(s.avgIn)) +
-    row('Team average (' + P_VENUE_LABEL[person.venue] + ')', team && team.avgIn !== null ? inWord(team.avgIn) : '—') +
-    row('Shifts clocked in early or right on time', pctW(s.earlyPct)) + row('Shifts on time (within ' + LATE_MINS + ' mins)', pctW(s.onTimePct)) +
-    row('Late arrivals (over ' + LATE_MINS + ' mins)', String(s.late.length)) + row('Average clock-out vs rostered finish', s.avgOut === null ? '—' : (Math.round(s.avgOut) === 0 ? 'right on time' : s.avgOut > 0 ? minsWord(s.avgOut) + ' after' : minsWord(s.avgOut) + ' before')) +
-    row('Shifts compared with a clock-in', s.matched + ' of ' + s.rostered) + '</table>' +
-    (lateRows ? '<p class="muted" style="margin:10px 0 2px">Late arrivals</p><table>' + lateRows + '</table>' : '') +
-    '<h2>Reliability &amp; hours</h2><table>' + row('Rostered shifts', String(s.rostered)) + row('Shifts worked', String(s.worked)) +
-    row('Rostered shifts with no clock-in or timesheet', String(s.noShows.length)) + row('Worked but didn\'t clock in', String(s.noClockIn)) +
-    row('Total hours', s.hours.toFixed(1)) + row('Average hours a week', s.hoursPerWeek.toFixed(1)) + row('Average hours a week, last 4 weeks', s.hoursPerWeek4.toFixed(1)) +
-    row('Days they work most', s.days.slice(0, 3).map((d) => d[0] + ' (' + d[1] + ')').join(', ') || '—') + row('Roles worked', s.positions.slice(0, 4).map((d) => d[0] + ' (' + d[1] + ')').join(', ') || '—') + '</table>' +
-    '<h2>For the conversation</h2><p class="muted">Notes to fill in during the review.</p>' +
-    '<b>What\'s going well (their view and ours)</b><div class="box"></div><b>What could be better</b><div class="box"></div>' +
-    '<b>Goals for the next ' + REVIEW_EVERY_MONTHS + ' months</b><div class="box"></div><b>Training, more responsibility, or changes to availability they want</b><div class="box"></div>' +
-    '<p class="muted" style="font-size:11px;margin-top:18px">Made automatically from Roubler rosters, timesheets and clock-ins on ' + rEsc(pDate(today, true)) + '. Roster data can\'t see swaps, leave or approved late starts, so check anything flagged before raising it.</p>' +
-    '</div></body></html>';
-}
-
-function giftIdeas(age, gender) {
-  const g = /^f/i.test(gender || '') ? 'f' : /^m/i.test(gender || '') ? 'm' : '';
-  const house = ['A Doughgirlz donut box with a candle in one, shared with the team on their shift', 'A bag of their favourite Gun Cotton beans and a card signed by the crew'];
-  let ideas;
-  if (age <= 17) ideas = ['Movie or Timezone voucher for them and a mate', 'JB Hi-Fi or Apple gift card', g === 'f' ? 'Sephora or Mecca voucher' : g === 'm' ? 'Rebel Sport or Platypus voucher' : 'Rebel Sport or Sephora voucher', 'Ticket to a local gig or event'];
-  else if (age === 18) ideas = ['Their first legal round at a local pub/brewery (bar tab voucher)', 'Concert or festival ticket voucher', 'A nice wallet or card holder for their new ID', g === 'f' ? 'Mecca voucher' : 'Quality cap or bucket hat from a surf brand'];
-  else if (age === 21) ideas = ['21st: a bar tab at a local spot like a brewery or rooftop bar', 'An experience voucher (surf lesson, jet ski, escape room)', 'Engraved keyring or hip flask', 'Group-signed card with a cash or Visa gift card'];
-  else if (age < 30) ideas = ['Brunch for two voucher at another local cafe (support the neighbours)', 'Experience voucher (surf lesson, paddle board hire, Australia Zoo pass)', g === 'f' ? 'Mecca, Aesop or Glasshouse candle gift set' : g === 'm' ? 'Bar tab or local brewery tasting paddle voucher' : 'Glasshouse candle or local brewery voucher', 'Good reusable cup or KeepCup with a coffee card'];
-  else if (age === 30 || age === 40 || age === 50 || age === 60) ideas = ['Milestone ' + age + ': dinner for two voucher at a nice local restaurant', 'A day spa or massage voucher', 'Bottle of something nice with a card from the whole team', 'Hinterland experience (winery, distillery tour or hot air balloon voucher)'];
-  else if (age < 50) ideas = ['Dinner for two voucher', 'Massage or day spa voucher', g === 'f' ? 'Flowers plus a nice candle or hand cream set' : g === 'm' ? 'Bottle of wine/whisky or a brewery voucher' : 'Flowers or a bottle of wine', 'Plant from a local nursery'];
-  else ideas = ['Dinner voucher at a local restaurant', 'Flowers or a potted plant', 'Day spa or massage voucher', 'A nice bottle of wine with a card from the team'];
-  return ideas.concat(house);
-}
-
-// The two reminder emails (one per venue) for whatever is due. opts.preview: work it out but send nothing.
-async function runPeopleReminders(env, opts) {
-  opts = opts || {};
-  const { today, people, nowMs } = await loadPeopleData(env);
-  const due = { guncotton: { reviews: [], birthdays: [] }, doughgirlz: { reviews: [], birthdays: [] } }, upcoming = [];
-  for (const p of people) {
-    if (p.start) {
-      const r = nextReview(p.start, today), d = daysBetween(today, r.date);
-      if (d <= 31) upcoming.push({ type: 'review', name: p.name, venue: p.venue, date: r.date, inDays: d, number: r.number });
-      if (d >= 0 && d <= (opts.lead != null ? opts.lead : REVIEW_LEAD_DAYS)) { const key = 'remind:review:' + p.id + ':' + r.date; if (opts.force || !(await env.TOKENS.get(key))) due[p.venue].reviews.push({ p, r, d, keys: [key] }); }
-    }
-    if (p.dob) {
-      const b = nextBirthday(p.dob, today), d = daysBetween(today, b.date);
-      if (d <= 31) upcoming.push({ type: 'birthday', name: p.name, venue: p.venue, date: b.date, inDays: d, turning: b.turning });
-      if (opts.lead != null) { if (d >= 0 && d <= opts.lead) due[p.venue].birthdays.push({ p, b, d, keys: [] }); }
-      else {
-        // The nearest reminder point we've reached (e.g. 7 days) — sent once; reaching it also counts the earlier one as done.
-        const stages = [...BIRTHDAY_LEAD_DAYS].sort((x, y) => x - y), stage = stages.find((n) => d <= n);
-        if (d >= 0 && stage !== undefined) {
-          const key = 'remind:bday:' + p.id + ':' + b.date + ':' + stage;
-          if (opts.force || !(await env.TOKENS.get(key))) due[p.venue].birthdays.push({ p, b, d, keys: stages.filter((n) => n >= stage).map((n) => 'remind:bday:' + p.id + ':' + b.date + ':' + n) });
-        }
-      }
-    }
-  }
-  upcoming.sort((a, b) => a.inDays - b.inDays);
-  const missing = { noStartDate: people.filter((p) => !p.start).map((p) => p.name), noBirthday: people.filter((p) => !p.dob).map((p) => p.name) };
-  if (opts.preview) return { today, currentStaff: people.length, byVenue: { guncotton: people.filter((p) => p.venue === 'guncotton').length, doughgirlz: people.filter((p) => p.venue === 'doughgirlz').length }, upcomingNext31Days: upcoming, wouldSendToday: Object.fromEntries(Object.entries(due).map(([v, x]) => [v, { reviews: x.reviews.map((i) => i.p.name + ' – ' + i.r.date), birthdays: x.birthdays.map((i) => i.p.name + ' – ' + i.b.date) }])), missing };
-  if (!emailMethod(env)) return { ok: false, error: 'No email sending is set up' };
-  const results = [];
-  for (const venue of ['guncotton', 'doughgirlz']) {
-    const x = due[venue]; if (!x.reviews.length && !x.birthdays.length) continue;
-    const envTo = venue === 'guncotton' ? env.GC_PEOPLE_EMAIL_TO : env.DG_PEOPLE_EMAIL_TO;
-    const to = String(opts.test ? env.REPORT_EMAIL_TO : (envTo || env.REPORT_EMAIL_TO) || '').split(/[,;\s]+/).filter(Boolean); if (!to.length) { results.push({ venue, ok: false, error: 'no recipients' }); continue; }
-    const when = (d) => d === 0 ? 'today' : d === 1 ? 'tomorrow' : 'in ' + d + ' days';
-    const attachments = []; let html = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937;font-size:14px;line-height:1.5;max-width:640px">';
-    html += '<h2 style="margin:0 0 4px">' + rEsc(P_VENUE_LABEL[venue]) + ': staff reminders</h2><div style="color:#6b7280;margin-bottom:14px">' + rEsc(pDate(today, true)) + '</div>';
-    if (x.reviews.length) {
-      html += '<h3 style="margin:16px 0 6px">Performance reviews coming up</h3>';
-      for (const it of x.reviews.sort((a, b) => a.d - b.d)) {
-        const to2 = today < it.r.date ? today : it.r.date, s = personStats(it.p, it.r.periodStart, to2, nowMs), team = teamAverages(people, venue, it.r.periodStart, to2, nowMs), pts = reviewPoints(s, team, it.p.first);
-        const fname = 'Review-' + it.p.name.replace(/[^A-Za-z0-9]+/g, '-') + '-' + it.r.date;
-        for (const [doc, tag] of [[renderReviewDoc(it.p, it.r, s, team, today), '-prep-notes'], [renderStaffReviewDoc(it.p, it.r, s, team, today), '-staff-copy-to-print']]) {
-          const pdf = await htmlToPdfBytes(env, doc);
-          attachments.push(pdf ? { filename: fname + tag + '.pdf', content: b64encode(pdf) } : { filename: fname + tag + '.html', content: b64encode(new TextEncoder().encode(doc)) });
-        }
-        html += '<div style="border:1px solid #e5e7eb;border-radius:8px;padding:10px 14px;margin:8px 0"><b>' + rEsc(it.p.name) + '</b> · ' + rEsc(it.p.position || '') + '<br>' +
-          'Review ' + it.r.number + ' (' + it.r.number * REVIEW_EVERY_MONTHS + ' months) is due <b>' + rEsc(pDate(it.r.date, true)) + '</b> (' + when(it.d) + '). Started ' + rEsc(pDate(it.p.start, true)) + '.<br>' +
-          '<span style="color:#059669">' + pts.good.length + ' good point' + (pts.good.length === 1 ? '' : 's') + '</span> · <span style="color:#d97706">' + pts.talk.length + ' thing' + (pts.talk.length === 1 ? '' : 's') + ' to talk about</span> · typically clocks in ' + rEsc(inWord(s.medianIn)) + '.<br><span style="color:#6b7280">Attached: your prep notes, and a staff copy to print and go through with ' + rEsc(it.p.first) + '.</span></div>';
-      }
-    }
-    if (x.birthdays.length) {
-      html += '<h3 style="margin:18px 0 6px">Birthdays coming up</h3>';
-      x.birthdays.sort((a, b) => a.d - b.d).forEach((it) => {
-        html += '<div style="border:1px solid #e5e7eb;border-radius:8px;padding:10px 14px;margin:8px 0"><b>' + rEsc(it.p.name) + '</b> turns <b>' + it.b.turning + '</b> on ' + rEsc(pDate(it.b.date, true)) + ' (' + when(it.d) + ')' + (it.d > 7 ? ' <span style="color:#6b7280">· first reminder, another comes a week before</span>' : '') +
-          (it.p.start ? '<br><span style="color:#6b7280">With us ' + rEsc(tenureText(it.p.start, it.b.date)) + ' · ' + rEsc(it.p.position || '') + '</span>' : '') +
-          '<div style="margin-top:6px">Gift ideas:</div><ul style="margin:2px 0 0 18px;padding:0">' + giftIdeas(it.b.turning, it.p.gender).map((g) => '<li>' + rEsc(g) + '</li>').join('') + '</ul></div>';
-      });
-    }
-    html += '<p style="color:#9ca3af;font-size:12px;margin-top:18px">Sent automatically by the Gun Cotton dashboard from Roubler. Reviews are every ' + REVIEW_EVERY_MONTHS + ' months from each person\'s start date in Roubler.' + (envTo ? '' : ' (Sent to the weekly report address because ' + (venue === 'guncotton' ? 'GC' : 'DG') + '_PEOPLE_EMAIL_TO isn\'t set yet.)') + '</p></div>';
-    const bits = []; if (x.reviews.length) bits.push(x.reviews.length + ' review' + (x.reviews.length === 1 ? '' : 's')); if (x.birthdays.length) bits.push(x.birthdays.length + ' birthday' + (x.birthdays.length === 1 ? '' : 's'));
-    const subject = (opts.test ? '[TEST] ' : '') + P_VENUE_LABEL[venue] + ' · ' + bits.join(' & ') + ' coming up';
-    const sent = await sendEmailNow(env, { to, subject, html, attachments });
-    if (sent.ok && !opts.test) { for (const it of [...x.reviews, ...x.birthdays]) for (const k of it.keys) await env.TOKENS.put(k, today, { expirationTtl: 60 * 86400 }); }
-    results.push({ venue, to, subject, ok: sent.ok, error: sent.error || null, reviews: x.reviews.map((i) => i.p.name), birthdays: x.birthdays.map((i) => i.p.name) });
-  }
-  return { ok: results.every((r) => r.ok), today, sent: results };
-}
-
-async function htmlToPdfBytes(env, html) {
-  if (!(env.CF_ACCOUNT_ID && env.CF_API_TOKEN)) return null;
-  try {
-    const r = await fetch('https://api.cloudflare.com/client/v4/accounts/' + env.CF_ACCOUNT_ID + '/browser-rendering/pdf', { method: 'POST', headers: { Authorization: 'Bearer ' + env.CF_API_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ html, pdfOptions: { format: 'a4', printBackground: true, margin: { top: '12mm', bottom: '12mm', left: '10mm', right: '10mm' } } }) });
-    if (r.ok && /pdf/i.test(r.headers.get('content-type') || '')) return new Uint8Array(await r.arrayBuffer());
-  } catch (e) {}
-  return null;
-}
-
 export default {
   // Once a week (see the cron time in wrangler.toml) the weekly report is emailed.
   async scheduled(event, env, ctx) {
-    // The daily staff reminders run on their own schedule (see [triggers] in wrangler.toml); everything else is the weekly report.
-    if (event && event.cron === PEOPLE_CRON) {
-      ctx.waitUntil(runPeopleReminders(env).then((r) => env.TOKENS.put('people:last', JSON.stringify({ at: new Date().toISOString(), ...r }))).catch((e) => env.TOKENS.put('people:last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: String(e && e.message || e).slice(0, 300) }))));
-      return;
-    }
     ctx.waitUntil(sendWeeklyReport(env, null).then((r) => env.TOKENS.put('report:last', JSON.stringify({ at: new Date().toISOString(), ...r }))).catch((e) => env.TOKENS.put('report:last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: String(e && e.message || e).slice(0, 300) }))));
   },
   async fetch(request, env) {
@@ -2896,150 +2538,6 @@ export default {
         return json({ payRelated: fields.filter((f) => /pay|rate|hist|effect|version|wage|salar|award|level|commenc/i.test(f)), allFieldCount: fields.length });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
     }
-    // Staff reminders (owner view). Preview: who's coming up and what would be emailed today (sends nothing).
-    if (path === '/api/people-reminders') {
-      if (!loggedIn) return json({ error: 'auth' }, 401);
-      if (!owner) return ownerOnly();
-      try { const r = await runPeopleReminders(env, { preview: true }); let last = null; try { last = JSON.parse(await env.TOKENS.get('people:last') || 'null'); } catch (e) {} return json({ ...r, lastRun: last }); }
-      catch (e) { return json({ error: String(e && e.message || e).slice(0, 300) }); }
-    }
-    // Test email: everything due in the next ?days= days (default 14), sent ONLY to the weekly report address, marked [TEST].
-    if (path === '/api/people-reminders-test') {
-      if (!loggedIn) return json({ error: 'auth' }, 401);
-      if (!owner) return ownerOnly();
-      const days = Math.min(60, Math.max(0, parseInt(url.searchParams.get('days') || '14', 10) || 14));
-      try { return json(await runPeopleReminders(env, { test: true, force: true, lead: days })); }
-      catch (e) { return json({ ok: false, error: String(e && e.message || e).slice(0, 300) }); }
-    }
-    // Tick-box list of current staff: which venue's owners get their review and birthday reminders.
-    if (path === '/staff-venues') {
-      if (!loggedIn) return Response.redirect(url.origin + '/', 302);
-      if (!owner) return htmlResponse('<p style="font-family:Arial">Unlock owner view first (Settings tab on the dashboard), then open this again.</p>');
-      try {
-        const { roster } = await loadPeopleData(env);
-        const rows = roster.sort((a, b) => a.name.localeCompare(b.name)).map((r) => {
-          const v = r.chosen || r.auto || 'none';
-          return '<tr data-id="' + rEsc(r.id) + '"><td><b>' + rEsc(r.name) + '</b><div class="m">' + rEsc(r.position || '') + (r.auto ? '' : ' · Roubler doesn\'t put them at either venue') + '</div></td>' +
-            '<td class="c"><input type="checkbox" class="dg"' + (v === 'doughgirlz' ? ' checked' : '') + '></td><td class="c"><input type="checkbox" class="no"' + (v === 'none' ? ' checked' : '') + '></td></tr>';
-        }).join('');
-        return htmlResponse('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Staff reminders · who goes where</title><style>' +
-          'body{font-family:Arial,Helvetica,sans-serif;color:#1f2937;margin:0;background:#f8fafc}.w{max-width:680px;margin:0 auto;padding:16px}table{width:100%;border-collapse:collapse;background:#fff;border-radius:10px;overflow:hidden}' +
-          'th,td{padding:9px 10px;border-bottom:1px solid #eef2f7;text-align:left;font-size:14px}th{background:#f1f5f9;font-size:12px;text-transform:uppercase;color:#475569}.c{text-align:center;width:90px}.m{color:#6b7280;font-size:12px;margin-top:2px}' +
-          'input[type=checkbox]{width:22px;height:22px}button{background:#111827;color:#fff;border:0;border-radius:8px;padding:12px 18px;font-size:15px;position:sticky;bottom:12px;margin-top:12px;width:100%}#msg{margin:10px 0;color:#059669;font-weight:bold}</style></head><body><div class="w">' +
-          '<h2 style="margin:6px 0">Who gets each person\'s reminders?</h2><p style="color:#4b5563;font-size:14px;margin-top:0">Tick <b>Doughgirlz</b> for anyone whose reviews and birthdays should go to the Doughgirlz email. Everyone else goes to Gun Cotton (Mary and Ian). Tick <b>Leave out</b> for no reminders at all. The ticks start from where Roubler has them. This only changes the reminder emails, not the wages split.</p>' +
-          '<table><thead><tr><th>Staff (' + roster.length + ')</th><th class="c">Doughgirlz</th><th class="c">Leave out</th></tr></thead><tbody>' + rows + '</tbody></table><div id="msg"></div><button id="save">Save</button></div>' +
-          '<script>document.querySelectorAll("tr[data-id]").forEach(function(tr){var dg=tr.querySelector(".dg"),no=tr.querySelector(".no");dg.onchange=function(){if(dg.checked)no.checked=false};no.onchange=function(){if(no.checked)dg.checked=false}});' +
-          'document.getElementById("save").onclick=function(){var b=this,picks={};document.querySelectorAll("tr[data-id]").forEach(function(tr){picks[tr.dataset.id]=tr.querySelector(".no").checked?"none":tr.querySelector(".dg").checked?"doughgirlz":"guncotton"});b.disabled=true;b.textContent="Saving…";' +
-          'fetch("/api/staff-venues",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({picks:picks})}).then(function(r){return r.json()}).then(function(j){document.getElementById("msg").textContent=j.ok?"Saved: "+j.doughgirlz+" Doughgirlz, "+j.guncotton+" Gun Cotton, "+j.none+" left out.":"Could not save: "+(j.error||"");}).catch(function(){document.getElementById("msg").textContent="Could not save, try again."}).finally(function(){b.disabled=false;b.textContent="Save"})};</script></body></html>');
-      } catch (e) { return htmlResponse('<p style="font-family:Arial">Could not load staff: ' + rEsc(String(e && e.message || e)) + '</p>'); }
-    }
-    if (path === '/api/staff-venues' && request.method === 'POST') {
-      if (!loggedIn) return json({ error: 'auth' }, 401);
-      if (!owner) return ownerOnly();
-      let body; try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'bad request' }, 400); }
-      const picks = {}, n = { doughgirlz: 0, guncotton: 0, none: 0 };
-      Object.entries((body && body.picks) || {}).forEach(([id, v]) => { if (/^[\w-]{1,64}$/.test(id) && n[v] !== undefined) { picks[id] = v; n[v]++; } });
-      let old = {}; try { old = JSON.parse(await env.TOKENS.get('people:venues') || '{}') || {}; } catch (e) {}
-      await env.TOKENS.put('people:venues', JSON.stringify({ ...old, ...picks }));
-      return json({ ok: true, ...n });
-    }
-    // A review summary for anyone, any time: /review?name=thomas
-    if (path === '/review') {
-      if (!loggedIn) return Response.redirect(url.origin + '/', 302);
-      if (!owner) return htmlResponse('<p style="font-family:Arial">Unlock owner view first (Settings tab on the dashboard), then open this again.</p>');
-      try {
-        const q = pNorm(url.searchParams.get('name') || ''), { today, people, nowMs } = await loadPeopleData(env);
-        const matches = q ? people.filter((p) => pNorm(p.name).includes(q)) : [];
-        if (matches.length !== 1) return htmlResponse('<div style="font-family:Arial;padding:20px"><p>' + (q ? (matches.length ? 'More than one match, pick one:' : 'No current staff member matches that name. Current staff:') : 'Add ?name= to the address, or pick someone:') + '</p><ul>' + (matches.length ? matches : people).sort((a, b) => a.name.localeCompare(b.name)).map((p) => '<li><a href="/review?name=' + encodeURIComponent(p.name) + '">' + rEsc(p.name) + '</a> <span style="color:#6b7280">' + rEsc(P_VENUE_LABEL[p.venue]) + (p.start ? ' · next review ' + rEsc(pDate(nextReview(p.start, today).date)) : ' · no start date in Roubler') + '</span></li>').join('') + '</ul></div>');
-        const p = matches[0]; if (!p.start) return htmlResponse('<p style="font-family:Arial">' + rEsc(p.name) + ' has no start date in Roubler.</p>');
-        const r = nextReview(p.start, today), to = today < r.date ? today : r.date;
-        const st = personStats(p, r.periodStart, to, nowMs), tm = teamAverages(people, p.venue, r.periodStart, to, nowMs);
-        if (url.searchParams.get('copy') === 'staff') return htmlResponse(renderStaffReviewDoc(p, r, st, tm, today));
-        return htmlResponse(renderReviewDoc(p, r, st, tm, today, { staffLink: '/review?name=' + encodeURIComponent(p.name) + '&copy=staff' }));
-      } catch (e) { return htmlResponse('<p style="font-family:Arial">Could not build it: ' + rEsc(String(e && e.message || e)) + '</p>'); }
-    }
-    // Read-only (owner view): can Roubler tell us start dates, birthdays and real clock-in times? Used to plan
-    // performance-review and birthday reminder emails. Shows field names plus a few examples with first names only.
-    if (path === '/api/roubler-people-check') {
-      if (!loggedIn) return json({ error: 'auth' }, 401);
-      if (!owner) return ownerOnly();
-      const out = {};
-      try {
-        const token = await roublerRefresh(env);
-        const typeStr = (t) => !t ? '?' : t.kind === 'NON_NULL' ? typeStr(t.ofType) + '!' : t.kind === 'LIST' ? '[' + typeStr(t.ofType) + ']' : t.name;
-        const errText = (e) => String(e && e.message || e).slice(0, 120) + (e && e.status ? ' (status ' + e.status + ')' : '') + (e && e.body ? ': ' + JSON.stringify(e.body).slice(0, 400) : '');
-        const leaf = (t) => !t ? null : (t.ofType ? leaf(t.ofType) : t);
-        const fieldsOf = async (name) => {
-          try {
-            const d = await roublerGraphQL(env, { operationName: 'T' + name, query: 'query T' + name + ' { __type(name: "' + name + '") { fields { name args { name } type { name kind ofType { name kind ofType { name kind } } } } } }' }, {}, token);
-            if (d && d.errors) out['fieldErrors_' + name] = d.errors.slice(0, 3).map((x) => x.message);
-            return (d && d.data && d.data.__type && d.data.__type.fields) || [];
-          } catch (e) { out['fieldError_' + name] = errText(e); return []; }
-        };
-        const rx = /start|commenc|hire|employ|join|anniver|probat|review|gender|sex|birth|dob|email|phone|termin|finish|end|active|status|archiv|location|first|preferred|name/i;
-        const empF = await fieldsOf('Employee'), perF = await fieldsOf('Person');
-        out.employeeFields = empF.filter((f) => rx.test(f.name)).map((f) => f.name + ': ' + typeStr(f.type));
-        out.personFields = perF.filter((f) => rx.test(f.name)).map((f) => f.name + ': ' + typeStr(f.type));
-        const scalars = (fs, skip) => fs.filter((f) => rx.test(f.name) && !(f.args || []).length && !/name$/i.test(f.name) && /SCALAR|ENUM/.test((leaf(f.type) || {}).kind || '') && !(skip || []).includes(f.name)).map((f) => f.name);
-        const eS = scalars(empF), pS = scalars(perF, ['email', 'phone', 'mobile', 'mobilePhone', 'homePhone']);
-        const q = 'query S { employees { id fullName ' + eS.join(' ') + ' location { name } position { name } person { ' + (pS.length ? pS.join(' ') : 'dateOfBirth') + ' } } }';
-        let emps = [];
-        try { const d = await roublerGraphQL(env, { operationName: 'S', query: q }, {}, token); emps = (d && d.data && d.data.employees) || []; if (d && d.errors) out.sampleErrors = d.errors.slice(0, 3).map((e) => e.message); }
-        catch (e) {
-          out.sampleError = errText(e); out.sampleQueryTried = q;
-          try { const d = await roublerGraphQL(env, { operationName: 'S2', query: 'query S2 { employees { id fullName location { name } position { name } person { dateOfBirth } } }' }, {}, token); emps = (d && d.data && d.data.employees) || []; out.usedSimpleQuery = true; }
-          catch (e2) { out.simpleQueryError = errText(e2); }
-        }
-        out.employeeCount = emps.length;
-        const filled = {}; emps.forEach((e) => { [...eS.map((k) => [k, e[k]]), ...pS.map((k) => ['person.' + k, e.person && e.person[k]])].forEach(([k, v]) => { if (v !== null && v !== undefined && v !== '') filled[k] = (filled[k] || 0) + 1; }); });
-        out.howManyHaveEachField = filled;
-        out.examples = emps.slice(0, 4).map((e) => { const x = { firstName: String(e.fullName || '').split(' ')[0], location: e.location && e.location.name, position: e.position && e.position.name }; eS.forEach((k) => { x[k] = e[k]; }); pS.forEach((k) => { x['person.' + k] = e.person && e.person[k]; }); return x; });
-        // Punctuality: compare real clock-ins with rostered start times over the last 14 days.
-        const endD = new Date(), startD = new Date(Date.now() - 14 * 86400000);
-        const [cl, sh] = await Promise.all([
-          roublerGraphQL(env, { operationName: 'Cl', query: 'query Cl($s: DateTime, $e: DateTime) { clocks(startTime: $s, endTime: $e) { clockStatus employeeId timeServer } }' }, { s: startD.toISOString(), e: endD.toISOString() }, token).catch((e) => ({ err: errText(e) })),
-          roublerGraphQL(env, { operationName: 'Sh', query: 'query Sh($s: DateTime!, $e: DateTime!) { shifts(startTime: $s, endTime: $e) { startTime employee { id fullName } } }' }, { s: startD.toISOString(), e: endD.toISOString() }, token).catch((e) => ({ err: errText(e) }))
-        ]);
-        const clocks = (cl && cl.data && cl.data.clocks) || [], shifts = (sh && sh.data && sh.data.shifts) || [];
-        out.clocks14d = { count: clocks.length, statuses: [...new Set(clocks.map((c) => c.clockStatus))], error: cl.err || (cl.errors && cl.errors[0] && cl.errors[0].message) || null };
-        out.shifts14d = { count: shifts.length, error: sh.err || (sh.errors && sh.errors[0] && sh.errors[0].message) || null };
-        const ins = clocks.filter((c) => /in|start|on/i.test(String(c.clockStatus)) && !/out|break/i.test(String(c.clockStatus)));
-        const pairs = [];
-        shifts.forEach((s) => { const id = s.employee && s.employee.id, st = Date.parse(s.startTime); if (!id || !st) return;
-          let best = null; ins.forEach((c) => { if (String(c.employeeId) !== String(id)) return; const d = (Date.parse(c.timeServer) - st) / 60000; if (Math.abs(d) <= 120 && (best === null || Math.abs(d) < Math.abs(best))) best = d; });
-          if (best !== null) pairs.push({ who: String(s.employee.fullName || '').split(' ')[0], minutesVsRoster: Math.round(best) }); });
-        out.punctuality = { shiftsMatchedToAClockIn: pairs.length + ' of ' + shifts.length, examples: pairs.slice(0, 8), note: 'negative = clocked in early, positive = late' };
-        return json(out);
-      } catch (e) { out.error = String(e && e.message || e).slice(0, 200) + (e && e.status ? ' (status ' + e.status + ')' : '') + (e && e.body ? ': ' + JSON.stringify(e.body).slice(0, 400) : ''); return json(out); }
-    }
-    // Read-only (owner view): Roubler's live system hides its field list, so this tries likely field names one at a
-    // time (start date, gender, active/archived) and reports which ones exist and how many staff have them filled in.
-    if (path === '/api/roubler-field-probe') {
-      if (!loggedIn) return json({ error: 'auth' }, 401);
-      if (!owner) return ownerOnly();
-      try {
-        const token = await roublerRefresh(env);
-        const empC = ['startDate', 'commencementDate', 'commenceDate', 'employmentStartDate', 'employmentDate', 'hireDate', 'hiredDate', 'dateHired', 'dateJoined', 'joinDate', 'joinedDate', 'startedAt', 'createdAt', 'created', 'anniversaryDate', 'probationEndDate', 'terminationDate', 'endDate', 'finishDate', 'employmentEndDate', 'status', 'employmentStatus', 'active', 'isActive', 'archived', 'isArchived', 'terminated', 'isTerminated', 'gender', 'email', 'employmentType'];
-        const perC = ['dateOfBirth', 'gender', 'sex', 'title', 'firstName', 'preferredName', 'email'];
-        const tryField = async (f, onPerson) => {
-          const sel = onPerson ? 'person { ' + f + ' }' : f;
-          try {
-            const d = await roublerGraphQL(env, { operationName: 'P', query: 'query P { employees { id ' + sel + ' } }' }, {}, token);
-            if (d && d.errors && !(d.data && d.data.employees)) return { field: f, exists: false, msg: String(d.errors[0].message).slice(0, 160) };
-            const rows = (d && d.data && d.data.employees) || [];
-            const vals = rows.map((r) => onPerson ? (r.person && r.person[f]) : r[f]).filter((v) => v !== null && v !== undefined && v !== '');
-            const isDate = vals.length && /^\d{4}-\d{2}-\d{2}/.test(String(vals[0]));
-            const distinct = [...new Set(vals.map((v) => typeof v === 'object' ? JSON.stringify(v) : String(v)))];
-            // Only show example values for non-personal fields (dates, statuses); never emails or names.
-            const showEx = !/email|firstName|preferredName|dateOfBirth/.test(f);
-            return { field: f, exists: true, filledFor: vals.length + ' of ' + rows.length, examples: showEx ? (isDate ? distinct.slice(0, 3) : distinct.slice(0, 6)) : '(hidden)' };
-          } catch (e) { return { field: f, exists: false, msg: String((e && e.body && e.body.errors && e.body.errors[0] && e.body.errors[0].message) || (e && e.message) || e).slice(0, 160) }; }
-        };
-        const emp = await Promise.all(empC.map((f) => tryField(f, false)));
-        const per = await Promise.all(perC.map((f) => tryField(f, true)));
-        return json({ employeeFieldsFound: emp.filter((r) => r.exists), personFieldsFound: per.filter((r) => r.exists), notFound: [...emp, ...per].filter((r) => !r.exists).map((r) => r.field), sampleMessage: ([...emp, ...per].find((r) => !r.exists) || {}).msg || null });
-      } catch (e) { return json({ error: String(e && e.message || e).slice(0, 300) }); }
-    }
     // Read-only: does Roubler's API offer leave / absence information? Lists any queries about it and their fields.
     if (path === '/api/roubler-leave-check') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
@@ -3084,6 +2582,23 @@ export default {
         out.result = await rollingCogs(env, venue, ids);
       } catch (e) { out.error = String(e && e.message || e).slice(0, 200); }
       return json(out);
+    }
+    // Read-only: today's clock-ins and clock-outs recorded in Roubler for anyone whose name matches: ?name=emily
+    if (path === '/api/clock-events-check') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      if (!owner) return ownerOnly();
+      const q = String(url.searchParams.get('name') || '').toLowerCase().trim();
+      if (!q) return json({ error: 'add ?name=emily to the address' }, 400);
+      try {
+        const token = await roublerRefresh(env), today = toBrisbane(new Date()).dateStr;
+        const [emp, cl] = await Promise.all([roublerEmployeeList(env, token),
+          roublerGraphQL(env, { operationName: 'Cx', query: 'query Cx($s: DateTime, $e: DateTime) { clocks(startTime: $s, endTime: $e) { clockStatus employeeId timeServer shiftId timesheet { id } location { name } } }' }, { s: today + 'T00:00:00+10:00', e: new Date().toISOString() }, token)]);
+        const names = {}; ((emp && emp.data && emp.data.employees) || []).forEach((e) => { names[e.id] = String(e.fullName || '').replace(/\s+/g, ' ').trim(); });
+        const bt = (iso) => new Date(new Date(iso).getTime() + 10 * 3600000).toISOString().slice(11, 16);
+        const events = ((cl && cl.data && cl.data.clocks) || []).filter((c) => (names[c.employeeId] || '').toLowerCase().includes(q)).sort((a, b) => String(a.timeServer).localeCompare(String(b.timeServer)))
+          .map((c) => ({ time: bt(c.timeServer), status: c.clockStatus, name: names[c.employeeId], profileId: c.employeeId, location: c.location && c.location.name, onAShift: !!c.shiftId }));
+        return json({ today, events, profilesMatching: [...new Set(events.map((e) => e.profileId))].length });
+      } catch (e) { return json({ error: String(e && e.message || e) }); }
     }
     if (path === '/api/roster-forecast') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
