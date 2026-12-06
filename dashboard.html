@@ -140,6 +140,7 @@
 <div class="tabs" style="margin-bottom:6px">
   <div class="venue-btn active" data-venue="guncotton">Gun Cotton (Cafe)</div>
   <div class="venue-btn" data-venue="doughgirlz">Doughgirlz Bakehouse</div>
+  <div class="venue-btn" data-venue="roastery">Roastery</div>
 </div>
 <div class="tabs">
   <div class="tab active" data-tab="dashboard">Dashboard</div>
@@ -170,6 +171,10 @@
     <input type="date" id="customDateTo" style="padding:4px 6px;border-radius:6px;font:inherit" onchange="onCustomChange('to')">
   </span>
   <div class="cards" id="cards"></div>
+  <div id="roasterySection" style="margin-top:20px;display:none">
+    <div style="font-size:12px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase;margin-bottom:8px">Weekly scorecard · kg roasted, labour hours &amp; green beans</div>
+    <div id="roasteryBody" style="background:var(--card);border-radius:12px;padding:16px"></div>
+  </div>
   <div id="staffSection" style="margin-top:20px;display:none">
     <div style="font-size:12px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase;margin-bottom:8px">Staff costs · from Roubler</div>
     <div id="staff" style="background:var(--card);border-radius:12px;padding:16px"></div>
@@ -182,7 +187,7 @@
     <div id="bpzHoursTitle" style="font-size:12px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase;margin-bottom:8px">Hourly sales today · from Bepoz</div>
     <div id="bpzHours" style="background:var(--card);border-radius:12px;padding:16px"></div>
   </div>
-  <div style="margin-top:20px">
+  <div id="dailyWrap" style="margin-top:20px">
     <div id="dailyTitle" style="font-size:12px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase;margin-bottom:8px">Daily sales this period</div>
     <div id="dailySales" style="background:var(--card);border-radius:12px;padding:16px"></div>
   </div>
@@ -256,9 +261,17 @@ const METRICS_BY_VENUE = {
     {key:'acs', label:'Avg spend', src:'', primary:true},
     {key:'cogs', label:'Cost of goods %', src:'Xero'},
     {key:'wagepct', label:'Wage %', src:'Xero'}
+  ],
+  // The Roastery has no till: revenue is Xero's income tagged Location "Roastery". Coffee beans are GST-free, so it's shown ex-GST.
+  roastery: [
+    {key:'revenue', label:'Revenue (ex-GST)', src:'Xero', primary:true},
+    {key:'profit', label:'Profit', src:'Xero', primary:true},
+    {key:'cogs', label:'Cost of goods %', src:'Xero'},
+    {key:'wagepct', label:'Wage %', src:'Xero'}
   ]
 };
 let currentVenue = localStorage.getItem('vd_venue') || 'guncotton';
+if(!METRICS_BY_VENUE[currentVenue]) currentVenue = 'guncotton';
 let METRICS = METRICS_BY_VENUE[currentVenue];
 
 function fmtMoney(n){ return n==null ? null : '$'+n.toLocaleString(undefined,{maximumFractionDigits:0}); }
@@ -415,7 +428,7 @@ async function fetchData(silent){
   }
   if(myGen !== fetchGen) return;
   data.prevLabel = period==='custom' ? customPrevLabel() : (PREV_LABELS[period] || 'vs last period');
-  if(period==='today'){
+  if(period==='today' && currentVenue!=='roastery'){
     // Today is only part-way through, so compare it with last week's same day up to the same time.
     const sameTime = await prevRevenueSameTime(r.from, pr.from);
     if(myGen !== fetchGen) return;
@@ -433,6 +446,18 @@ async function fetchData(silent){
   document.getElementById('dailyTitle').textContent = granularity+' sales this period · from '+posLabel;
   // The hourly panel is only for the Today view; other periods get the daily breakdown instead.
   const hourlySection = document.getElementById('bpzHoursSection');
+  const roastery = currentVenue==='roastery';
+  // The Roastery has no till, so no hourly/daily sales or sales goals: its scorecard shows instead.
+  document.getElementById('roasterySection').style.display = roastery ? 'block' : 'none';
+  document.getElementById('dailyWrap').style.display = roastery ? 'none' : 'block';
+  if(roastery){
+    hourlySection.style.display = 'none';
+    document.getElementById('compareWrap').style.display = 'none';
+    document.getElementById('goalsSection').style.display = 'none';
+    fetchRoastery(myGen, silent);
+    prefetchCommonViews();
+    return;
+  }
   hourlySection.style.display = (period==='today') ? 'block' : 'none';
   if(period==='today') fetchPosHours(myGen, silent);
   fetchDailySales(r, myGen, silent, period);
@@ -657,6 +682,7 @@ async function fillCardSplit(){
 async function loadRoster(){
   const el = document.getElementById('rosterBody');
   const venue = currentVenue, cafe = venue==='guncotton';
+  if(venue==='roastery'){ el.innerHTML = '<div style="color:var(--muted)">The roster preview is for the two cafes. Roastery hours and kg per labour hour are on the Dashboard tab.</div>'; return; }
   el.innerHTML = '<div style="color:var(--muted)">Loading…</div>';
   let data;
   try { data = await fetch('/api/roster-forecast?venue='+venue+'&days=14', {cache:'no-store'}).then(r=>r.json()); }
@@ -816,6 +842,8 @@ document.addEventListener('click', (e)=>{
 // Till figures are shown incl. GST (what the till took). Revenue stays ex-GST underneath so
 // COGS %, wage %, profit $ and profit % still compare like-for-like with Xero's ex-GST costs.
 const GST = 1.1;
+// GST to add for display: the Roastery's Xero revenue is already what it was paid (coffee beans are GST-free), so nothing is added there.
+const VG = ()=> currentVenue==='roastery' ? 1 : GST;
 const SQUARE_NEW_FROM = '2026-11-17';   // both venues are on the new Square account from this day (Gun Cotton was on Bepoz before)
 
 // ---- Doughgirlz sales goals (from the Weekly Gross Sales Tracker) ----
@@ -1232,7 +1260,7 @@ function renderStaff(rb, revenue){
   const pv = document.getElementById('period').value;
   const rr = rangeFor(pv), multiDay = rr.from !== rr.to;
   const money = (n)=> '$'+Math.round(n).toLocaleString();
-  const pct = (n)=> revenue ? ' · '+(n/(revenue*GST)*100).toFixed(1)+'% of sales' : '';
+  const pct = (n)=> revenue ? ' · '+(n/(revenue*VG())*100).toFixed(1)+'% of sales' : '';
   const head = '<div class="shead"><span>Name</span><span>Hours</span><span title="Roubler&#39;s cost per hour worked – base rate plus any weekend, early-morning or other penalty rates">Pay per hour</span><span>Super</span><span>Holiday &amp; sick</span><span>Total per hour</span><span>Total cost</span></div>';
   // Hourly rate, super and holiday & sick pay are per hour; Total cost is everything for their hours.
   const ph = (n)=> '$'+(n||0).toFixed(2);
@@ -1279,23 +1307,23 @@ function renderCards(data){
   const acc = cur.accounting, pos = cur.pos;
   const revenue = acc ? acc.revenue : null;
   const count = pos ? pos.count : null;
-  const acs = (revenue!=null && count!=null) ? (count===0 ? '—' : (revenue*GST/count)) : null;
+  const acs = (revenue!=null && count!=null) ? (count===0 ? '—' : (revenue*VG()/count)) : null;
   const cogs = acc ? acc.cogs : null;
   // Wage % from Roubler (staff only — directors and roasters left out) when it's available, otherwise Xero.
   const rbOk = data.roubler && !data.roubler.error && data.roubler.cur;
   const rb = rbOk ? data.roubler.cur[currentVenue] : null;
   const prb = rbOk && data.roubler.prev ? data.roubler.prev[currentVenue] : null;
-  // Wage % is worked out on revenue INCLUDING GST (what the till took); cost of goods % stays on revenue ex-GST.
-  const wagepct = (rb && revenue) ? (rb.wages/(revenue*GST)) : (acc && acc.wagesSuper!=null && revenue) ? (acc.wagesSuper/(revenue*GST)) : null;
+  // Wage % is worked out on revenue INCLUDING VG() (what the till took); cost of goods % stays on revenue ex-VG().
+  const wagepct = (rb && revenue) ? (rb.wages/(revenue*VG())) : (acc && acc.wagesSuper!=null && revenue) ? (acc.wagesSuper/(revenue*VG())) : null;
   const overheads = acc ? acc.overheads : null;
-  const profit = acc ? (revenue - acc.cogs - acc.wagesSuper - acc.overheads) : null;
+  const profit = (acc && acc.cogs!=null && acc.wagesSuper!=null && acc.overheads!=null) ? (revenue - acc.cogs - acc.wagesSuper - acc.overheads) : null;
 
   // Same figures for the previous comparable period, so Revenue/Profit/Wage % can show a "vs last week" badge.
   const pAcc = prev.accounting;
   const pRevenue = data.prevSameTime!=null ? data.prevSameTime : (pAcc ? pAcc.revenue : null);
   const sameTimeMode = data.prevSameTime!=null; // costs can't be matched by time of day, so profit/wage badges are left off
-  const pWagepct = (rb && prb && pRevenue) ? (prb.wages/(pRevenue*GST)) : (!rb && pAcc && pAcc.wagesSuper!=null && pRevenue) ? (pAcc.wagesSuper/(pRevenue*GST)) : null;
-  const pProfit = pAcc ? (pRevenue - pAcc.cogs - pAcc.wagesSuper - pAcc.overheads) : null;
+  const pWagepct = (rb && prb && pRevenue) ? (prb.wages/(pRevenue*VG())) : (!rb && pAcc && pAcc.wagesSuper!=null && pRevenue) ? (pAcc.wagesSuper/(pRevenue*VG())) : null;
+  const pProfit = (pAcc && pAcc.cogs!=null && pAcc.wagesSuper!=null && pAcc.overheads!=null) ? (pRevenue - pAcc.cogs - pAcc.wagesSuper - pAcc.overheads) : null;
 
   const prevLabel = data.prevLabel || 'vs last period';
   function deltaBadge(curVal, prevVal, invert){
@@ -1316,10 +1344,10 @@ function renderCards(data){
   const wagepctBadge = (noPrior || prevLoading || sameTimeMode) ? '' : deltaBadge(wagepct, pWagepct, true);
 
   const vals = {
-    revenue: revenue==null?null:fmtMoney(revenue*GST),
+    revenue: revenue==null?null:fmtMoney(revenue*VG()),
     count: count==null?null:count.toLocaleString(),
     acs: acs===null?null:(acs==='—'?'—':fmtMoney(acs)),
-    // Cost of goods as a % of revenue (both ex-GST), like Wage %.
+    // Cost of goods as a % of revenue (both ex-VG()), like Wage %.
     cogs: (data.cogsRolling && data.cogsRolling.pct!=null) ? fmtPct(data.cogsRolling.pct/100) : (data.cogsRolling && data.cogsRolling.loading) ? '…' : ((cogs==null || !revenue || document.getElementById('period').value==='today') ? (data.cogsRolling && data.cogsRolling.error ? '—' : null) : fmtPct(cogs/revenue)),
     wagepct: wagepct==null?null:fmtPct(wagepct),
     overheads: overheads==null?null:fmtMoney(overheads),
@@ -1372,6 +1400,10 @@ function renderCards(data){
     const diff = cogsPct - cogsTarget;
     targetLines.cogs = (targetLines.cogs ? targetLines.cogs+'<br>' : '')+(diff<=0 ? 'Target '+cogsTarget+'% ✓' : 'Target '+cogsTarget+'% · '+diff.toFixed(1)+' pts over');
   }
+  if (currentVenue==='roastery') {
+    targetLines.revenue = (targetLines.revenue ? targetLines.revenue+'<br>' : '')+'Income tagged “Roastery” in Xero — fills in as invoices are entered';
+    if (profit != null) targetLines.profit = 'Revenue − cost of goods − wages − overheads (Xero, Roastery tag)'+(profitPct!=null ? ' · '+profitPct.toFixed(1)+'% of revenue' : '');
+  }
   if (!isNaN(profitTarget) && profitPct != null) {
     const diff = profitPct - profitTarget;
     targetLines.profit = diff>=0 ? 'Target '+profitTarget+'% ✓' : 'Target '+profitTarget+'% · '+Math.abs(diff).toFixed(1)+' pts short';
@@ -1390,7 +1422,8 @@ function renderCards(data){
       badge+note+'</div>';
   };
   const isToday = document.getElementById('period').value === 'today';
-  const primaryHtml = METRICS.filter(m=>m.primary).map(card).join('');
+  // Profit needs Xero's costs, which aren't entered day by day, so it's left off Today (Roastery).
+  const primaryHtml = METRICS.filter(m=>m.primary && !(isToday && m.key==='profit')).map(card).join('');
   // Costs, wages and profit come from Xero, which isn't entered day by day, so on "Today" they'd
   // just read $0 and mislead. Show a one-line note instead and keep the live sales figures clean.
   // Wage % comes live from Roubler, so it shows on Today too (from the roster); costs still need Xero.
@@ -1403,6 +1436,149 @@ function renderCards(data){
       (rc || (data.cogsRolling && (data.cogsRolling.loading || data.cogsRolling.error)) ? METRICS.filter(m=>m.key==='cogs').map(card).join('') : '<div style=\"grid-column:1/-1;color:var(--muted);font-size:13px;padding:2px\">Cost of goods comes from Xero, so it shows in the week and month views.</div>')
     : METRICS.filter(m=>!m.primary).map(card).join('');
   document.getElementById('cards').innerHTML = primaryHtml + secondaryHtml;
+}
+
+// ---- Roastery tab: weekly scorecard (from the Roastery Operating Framework), daily kg entry, weekly green beans ----
+// KPI 01 kg per labour hour: 14 minimum · 16 target · 18 stretch. KPI 02 green bean cost per kg: below $14.
+// Both are also shown as a rolling four-week average (total kg ÷ total hours, total $ ÷ total green kg).
+let ROAST = null, ROAST_EDIT = null;
+const rKg = (n)=> n==null ? '–' : (Math.round(n*10)/10).toLocaleString()+' kg';
+const rHr = (n)=> n==null ? '–' : (Math.round(n*10)/10).toLocaleString()+' h';
+const rRate = (n)=> n==null ? '–' : n.toFixed(1)+' kg/hr';
+const rGreen = (n)=> n==null ? '–' : '$'+n.toFixed(2)+'/kg';
+const rDay = (d)=> new Date(d+'T00:00:00').toLocaleDateString('en-AU',{weekday:'short', day:'numeric', month:'short'});
+const rWk = (d)=> new Date(d+'T00:00:00').toLocaleDateString('en-AU',{day:'numeric', month:'short'});
+function rRateColour(v, t){ if(v==null) return 'inherit'; return v >= t.kgPerHrTarget ? 'var(--good)' : v >= t.kgPerHrMin ? 'var(--warn)' : 'var(--bad)'; }
+function rRateNote(v, t){ if(v==null) return ''; return v >= t.kgPerHrStretch ? 'stretch ✓' : v >= t.kgPerHrTarget ? 'on target ✓' : v >= t.kgPerHrMin ? 'above minimum' : 'below minimum'; }
+function rGreenColour(v, t){ return v==null ? 'inherit' : (v < t.greenPerKgMax ? 'var(--good)' : 'var(--bad)'); }
+
+async function fetchRoastery(myGen, silent){
+  const el = document.getElementById('roasteryBody');
+  if(!silent && !ROAST) el.innerHTML = '<div style="color:var(--muted)">Loading the scorecard…</div>';
+  let data;
+  try { data = await fetch('/api/roastery-scorecard?weeks=8', {cache:'no-store'}).then(r=>r.json()); }
+  catch(e){ if(myGen===fetchGen) el.innerHTML = '<div style="color:var(--muted)">Couldn\'t load the scorecard.</div>'; return; }
+  if(myGen !== fetchGen || currentVenue !== 'roastery') return;
+  if(!data || data.error){ el.innerHTML = '<div style="color:var(--muted)">Scorecard not available'+(data && data.error ? ': '+escHtml(String(data.error).slice(0,140)) : '')+'</div>'; return; }
+  ROAST = data;
+  // Don't redraw underneath someone who is typing in the forms.
+  const act = document.activeElement;
+  if(silent && (window.ROAST_DIRTY || (act && el.contains(act) && /INPUT|SELECT|TEXTAREA/.test(act.tagName)))) return;
+  renderRoastery();
+}
+
+function renderRoastery(){
+  const data = ROAST, t = data.targets, el = document.getElementById('roasteryBody');
+  const weeks = data.weeks, cur = weeks[weeks.length-1], last = weeks[weeks.length-2], roll = data.rolling;
+  const cell = (v, colour)=> '<td style="text-align:right;padding:8px 6px;color:'+(colour||'inherit')+'"><b>'+v+'</b></td>';
+  const tr = (label, a, b, target, r, opts)=> '<tr style="border-top:1px solid rgba(255,255,255,.06)'+(opts && opts.kpi ? ';background:rgba(236,72,153,.08)' : '')+'"><td style="padding:8px 6px">'+label+'</td>'+a+b+r+'<td style="text-align:right;padding:8px 6px;color:var(--muted)">'+target+'</td></tr>';
+  const ianNote = (w)=> w.ianHours > 0.05 ? '<div style="font-size:11px;font-weight:400;color:var(--muted)">incl. Ian '+rHr(w.ianHours)+'</div>' : '';
+  const hrsNote = (w)=> w.hoursSource==='spreadsheet' ? ' <span title="Roubler had no roastery hours for this week, so the spreadsheet\'s hours are used" style="color:var(--muted)">*</span>' : '';
+  const curLabel = 'This week'+(cur.daysPassed<7 ? ' <span style="color:var(--muted);font-weight:400">(so far, '+cur.daysEntered+'/'+cur.daysPassed+' days entered)</span>' : '');
+  let html = '<table style="width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:15px">'+
+    '<tr style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em"><td style="padding:4px 6px">Metric</td><td style="text-align:right;padding:4px 6px">Last week<br><span style="text-transform:none">'+rWk(last.weekStart)+' – '+rWk(last.weekEnd)+'</span></td><td style="text-align:right;padding:4px 6px">'+curLabel+'</td><td style="text-align:right;padding:4px 6px">4-week avg</td><td style="text-align:right;padding:4px 6px">Target</td></tr>'+
+    tr('Total coffee roasted', cell(rKg(last.kg)), cell(rKg(cur.kg)), 'towards 2,000 kg/wk', cell(rKg(roll.kg)))+
+    tr('Total labour hours', cell(rHr(last.hours)+hrsNote(last)+ianNote(last)), cell(rHr(cur.hours)+hrsNote(cur)+ianNote(cur)), '', cell(rHr(roll.hours)))+
+    tr('<b>KPI 01</b> · Kg per labour hour', cell(rRate(last.kgPerHr), rRateColour(last.kgPerHr,t)), cell(rRate(cur.kgPerHr), rRateColour(cur.kgPerHr,t)), t.kgPerHrMin+'–'+t.kgPerHrTarget+' kg/hr', cell(rRate(roll.kgPerHr), rRateColour(roll.kgPerHr,t)), {kpi:true})+
+    tr('<b>KPI 02</b> · Green bean cost per kg', cell(rGreen(last.greenPerKg), rGreenColour(last.greenPerKg,t)), cell(rGreen(cur.greenPerKg), rGreenColour(cur.greenPerKg,t)), 'below $'+t.greenPerKgMax+'/kg', cell(rGreen(roll.greenPerKg), rGreenColour(roll.greenPerKg,t)), {kpi:true})+
+    '</table>';
+  // Benchmarks and the 2,000 kg goal
+  const lastRate = last.kgPerHr;
+  html += '<div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 4px">'+
+    [[t.kgPerHrMin,'Minimum'],[t.kgPerHrTarget,'Target'],[t.kgPerHrStretch,'Stretch']].map(([v,l])=>{
+      const hit = lastRate!=null && lastRate >= v;
+      return '<div style="flex:1;min-width:110px;padding:10px 12px;border-radius:10px;background:'+(hit?'rgba(34,197,94,.14)':'rgba(255,255,255,.04)')+'"><div style="font-size:20px;font-weight:700">'+v+' kg/hr</div><div style="color:var(--muted);font-size:12px">'+l+(hit?' · hit last week ✓':'')+'</div></div>';
+    }).join('')+'</div>';
+  const goalPct = Math.min(100, (last.kg||0)/t.weeklyKgGoal*100);
+  html += '<div style="margin:12px 0 2px;font-size:13px;color:var(--muted)">Growing towards '+t.weeklyKgGoal.toLocaleString()+' kg a week · last week '+rKg(last.kg)+' ('+goalPct.toFixed(0)+'%)</div>'+
+    '<div style="height:8px;border-radius:4px;background:rgba(255,255,255,.08);overflow:hidden"><div style="height:100%;width:'+goalPct+'%;background:var(--accent)"></div></div>';
+  if(roll.weeks) html += '<div style="color:var(--muted);font-size:12px;margin-top:8px">4-week average = the last '+roll.weeks+' finished weeks, weighted (total kg ÷ total hours'+(roll.greenWeeks ? '; green beans: total cost ÷ total green kg over '+roll.greenWeeks+' week'+(roll.greenWeeks===1?'':'s')+' entered' : '; no green bean weeks entered yet')+').</div>';
+  if(data.roublerError) html += '<div style="color:var(--warn);font-size:12px;margin-top:6px">Roubler: '+escHtml(data.roublerError)+' — hours fall back to the spreadsheet where there are any.</div>';
+
+  // Week by week
+  html += '<div class="dhead" style="margin-top:22px">Week by week</div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px;min-width:560px">'+
+    '<tr style="color:var(--muted);font-size:11px;text-transform:uppercase"><td style="padding:4px 6px">Week</td><td style="text-align:right">Roasted</td><td style="text-align:right">Packed</td><td style="text-align:right">Hours</td><td style="text-align:right">Kg / hr</td><td style="text-align:right">Green $/kg</td><td style="text-align:right;padding-right:6px">Days in</td></tr>'+
+    weeks.slice().reverse().map(w=>'<tr style="border-top:1px solid rgba(255,255,255,.06)"><td style="padding:7px 6px">'+rWk(w.weekStart)+(w.current?' <span style="color:var(--muted)">(this week)</span>':'')+'</td>'+
+      '<td style="text-align:right">'+rKg(w.kg)+'</td><td style="text-align:right;color:var(--muted)">'+(w.packed==null?'–':rKg(w.packed))+'</td><td style="text-align:right">'+rHr(w.hours)+hrsNote(w)+(w.ianHours > 0.05 ? '<div style="font-size:11px;color:var(--muted)">incl. Ian '+rHr(w.ianHours)+'</div>' : '')+'</td>'+
+      '<td style="text-align:right;color:'+rRateColour(w.kgPerHr,t)+'"><b>'+rRate(w.kgPerHr)+'</b> <span style="font-size:11px;font-weight:400">'+rRateNote(w.kgPerHr,t)+'</span></td>'+
+      '<td style="text-align:right;color:'+rGreenColour(w.greenPerKg,t)+'">'+rGreen(w.greenPerKg)+'</td><td style="text-align:right;padding-right:6px;color:'+(w.daysEntered < w.daysPassed ? 'var(--warn)' : 'var(--muted)')+'">'+w.daysEntered+'/'+(w.current ? w.daysPassed : 7)+'</td></tr>').join('')+
+    '</table></div>';
+  if(weeks.some(w=>w.hoursSource==='spreadsheet')) html += '<div style="color:var(--muted);font-size:12px;margin-top:4px">* hours from the spreadsheet (Roubler had no roastery shifts for that week).</div>';
+
+  // Daily entry
+  const today = data.today;
+  const dayOpts = []; for(let i=0;i<14;i++){ const d = new Date(today+'T00:00:00'); d.setDate(d.getDate()-i); dayOpts.push(ymd(d)); }
+  const editDate = ROAST_EDIT || today;
+  const allDays = {}; weeks.forEach(w=>w.days.forEach(d=>{ allDays[d.date] = d; }));
+  const e = allDays[editDate] && !allDays[editDate].missing ? allDays[editDate] : {};
+  const num = (id, label, val, step)=> '<label style="display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:4px">'+label+'<input type="number" min="0" step="'+(step||'1')+'" id="'+id+'" value="'+(val ? val : '')+'" inputmode="decimal" style="width:96px;padding:7px;border-radius:6px;border:1px solid #34404c;background:var(--bg);color:#eee"></label>';
+  html += '<div class="dhead" style="margin-top:24px">Enter a day\'s roasting</div>'+
+    '<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">'+
+    '<label style="display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:4px">Day<select id="rd-date" style="padding:7px;border-radius:6px">'+dayOpts.map(d=>'<option value="'+d+'"'+(d===editDate?' selected':'')+'>'+rDay(d)+(allDays[d] && !allDays[d].missing ? ' ✓' : '')+'</option>').join('')+'</select></label>'+
+    num('rd-kg','Roasted kg', e.kg, '0.01')+num('rd-t9','9 kg tins', e.t9)+num('rd-t5','5 kg tins', e.t5)+num('rd-b1','1 kg bags', e.b1)+num('rd-b500','500 g bags', e.b500)+num('rd-b250','250 g bags', e.b250)+num('rd-other','Other packed kg', e.other, '0.01')+num('rd-ian','Ian\'s hours', e.ian, '0.25')+
+    '</div><input type="text" id="rd-notes" placeholder="Notes (optional) – e.g. no production Thursday, cupping, deliveries" value="'+escHtml(e.notes||'')+'" style="margin:10px 0 8px;max-width:640px">'+
+    '<div><button class="btn" id="rd-save">Save day</button> <span id="rd-packed" style="color:var(--muted);font-size:13px;margin-left:8px"></span> <span id="rd-msg" style="margin-left:8px;font-size:13px"></span>'+
+    (e.source==='entered' ? ' <button class="btn" id="rd-clear" style="background:#374151;margin-left:8px">Clear this day</button>' : '')+'</div>'+
+    '<div style="color:var(--muted);font-size:12px;margin-top:6px">Ian\'s hours: anything he did in the roastery that day (roasting, packing, Shopify, cleaning). They count in labour hours for kg per labour hour, but not in wages. If he\'s clocked in at the Roastery in Roubler, that\'s picked up by itself – the higher of the two is used, never both.</div>'+
+    (e.source==='sheet' ? '<div style="color:var(--muted);font-size:12px;margin-top:6px">This day is from the spreadsheet. Saving replaces it.</div>' : '');
+
+  // This week's days
+  html += '<div style="margin-top:14px;font-size:13px">'+cur.days.filter(d=>d.date<=today).map(d=>'<div class="drow" data-rday="'+d.date+'" style="cursor:pointer;grid-template-columns:110px 1fr 1fr minmax(0,2fr)"><span>'+rDay(d.date)+'</span>'+
+    (d.missing ? '<span style="color:var(--warn)">not entered</span><span></span><span></span>' : '<span>'+rKg(d.kg)+' roasted</span><span style="color:var(--muted)">'+rKg(d.packed)+' packed'+(d.ianHours > 0.05 ? ' · Ian '+rHr(d.ianHours) : '')+'</span><span style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+escHtml(d.notes||'')+'</span>')+'</div>').join('')+'</div>';
+
+  // Green beans (weekly)
+  const gw = weeks.slice(-4).reverse();
+  const gSel = (window.ROAST_GWK && gw.some(w=>w.weekStart===window.ROAST_GWK)) ? window.ROAST_GWK : (last ? last.weekStart : cur.weekStart);
+  const g = weeks.find(w=>w.weekStart===gSel) || {};
+  html += '<div class="dhead" style="margin-top:24px">Green beans used (weekly)</div>'+
+    '<div style="color:var(--muted);font-size:12px;margin-bottom:8px">Total green kg used in production that week and what those beans cost (ex-GST) — by what was used, not what was bought.</div>'+
+    '<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">'+
+    '<label style="display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:4px">Week starting<select id="rg-week" style="padding:7px;border-radius:6px">'+gw.map(w=>'<option value="'+w.weekStart+'"'+(w.weekStart===gSel?' selected':'')+'>'+rWk(w.weekStart)+(w.current?' (this week)':'')+(w.greenKg?' ✓':'')+'</option>').join('')+'</select></label>'+
+    num('rg-kg','Green kg used', g.greenKg, '0.01')+num('rg-cost','Cost of those beans $', g.greenCost, '0.01')+
+    '<div><button class="btn" id="rg-save">Save week</button> <span id="rg-msg" style="margin-left:8px;font-size:13px"></span></div></div>'+
+    (g.greenKg ? '<div style="font-size:13px;margin-top:6px">'+rWk(gSel)+': <b style="color:'+rGreenColour(g.greenPerKg,t)+'">'+rGreen(g.greenPerKg)+'</b> <span style="color:var(--muted)">('+rKg(g.greenKg)+' for $'+Math.round(g.greenCost).toLocaleString()+')</span></div>' : '');
+
+  el.innerHTML = html;
+  window.ROAST_DIRTY = false;
+  wireRoastery();
+}
+
+function wireRoastery(){
+  const $ = (id)=> document.getElementById(id);
+  const v = (id)=> $(id).value.trim();
+  document.getElementById('roasteryBody').oninput = ()=>{ window.ROAST_DIRTY = true; };
+  const showPacked = ()=>{ const k = (+v('rd-t9')||0)*9+(+v('rd-t5')||0)*5+(+v('rd-b1')||0)+(+v('rd-b500')||0)*0.5+(+v('rd-b250')||0)*0.25+(+v('rd-other')||0);
+    $('rd-packed').textContent = k ? '= '+(Math.round(k*100)/100)+' kg packed' : ''; };
+  ['rd-t9','rd-t5','rd-b1','rd-b500','rd-b250','rd-other'].forEach(id=>$(id).addEventListener('input', showPacked)); showPacked();
+  $('rd-date').onchange = ()=>{ ROAST_EDIT = v('rd-date'); renderRoastery(); };
+  document.querySelectorAll('[data-rday]').forEach(r=>r.onclick = ()=>{ ROAST_EDIT = r.dataset.rday; renderRoastery(); $('rd-kg').focus(); });
+  const post = async (url, body, msgId)=>{
+    const msg = $(msgId); msg.style.color = 'var(--muted)'; msg.textContent = 'Saving…';
+    try {
+      const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+      const j = await r.json().catch(()=>({}));
+      if(!r.ok || !j.ok){ msg.style.color = 'var(--bad)'; msg.textContent = j.error || 'Didn\'t save – try again.'; return false; }
+      return true;
+    } catch(e){ msg.style.color = 'var(--bad)'; msg.textContent = 'Didn\'t save – check the connection.'; return false; }
+  };
+  $('rd-save').onclick = async ()=>{
+    if(v('rd-kg')===''){ $('rd-msg').style.color = 'var(--bad)'; $('rd-msg').textContent = 'Enter the roasted kg (0 if there was no roasting).'; return; }
+    ROAST_EDIT = v('rd-date');
+    if(await post('/api/roastery-day', {date:v('rd-date'), kg:v('rd-kg'), t9:v('rd-t9'), t5:v('rd-t5'), b1:v('rd-b1'), b500:v('rd-b500'), b250:v('rd-b250'), other:v('rd-other'), ian:v('rd-ian'), notes:v('rd-notes')}, 'rd-msg')){
+      FRESH_FETCH = true; await fetchRoastery(fetchGen, false); const m = $('rd-msg'); if(m){ m.style.color = 'var(--good)'; m.textContent = 'Saved ✓'; }
+    }
+  };
+  if($('rd-clear')) $('rd-clear').onclick = async ()=>{
+    if(!confirm('Clear what was entered for '+rDay(v('rd-date'))+'?')) return;
+    if(await post('/api/roastery-day', {date:v('rd-date'), clear:true}, 'rd-msg')){ FRESH_FETCH = true; await fetchRoastery(fetchGen, false); }
+  };
+  $('rg-week').onchange = ()=>{ window.ROAST_GWK = v('rg-week'); renderRoastery(); };
+  $('rg-save').onclick = async ()=>{
+    window.ROAST_GWK = v('rg-week');
+    if(await post('/api/roastery-green', {weekStart:v('rg-week'), greenKg:v('rg-kg'), cost:v('rg-cost')}, 'rg-msg')){
+      FRESH_FETCH = true; await fetchRoastery(fetchGen, false); const m = $('rg-msg'); if(m){ m.style.color = 'var(--good)'; m.textContent = 'Saved ✓'; }
+    }
+  };
 }
 
 function renderConnections(data){
