@@ -424,7 +424,7 @@ async function xeroPL(env, from, to, trackingIds) {
 
 // Venues map to one or more options on Xero's existing "Location" tracking category — Xero can't
 // OR multiple options of the same category in one report call, so we fetch each and sum them.
-const VENUE_TRACKING_OPTIONS = { guncotton: ['Cafe'], doughgirlz: ['Dough Girlz', 'Cart'], roastery: ['Roastery'] };
+const VENUE_TRACKING_OPTIONS = { guncotton: ['Cafe'], doughgirlz: ['Dough Girlz', 'Cart'] };
 async function xeroPLCombined(env, from, to, trackingIdsList) {
   if (!trackingIdsList || !trackingIdsList.length) return xeroPL(env, from, to, null);
   const parts = await Promise.all(trackingIdsList.map((ids) => xeroPL(env, from, to, ids)));
@@ -660,6 +660,7 @@ const PERSON_RATES = {
   'sunil regmi': { rate: 36.17, leave: true },
   'maria maldonado daza': { rate: 35.78, leave: true },
   'lexi thorn': { rate: 34.96, auto: true },
+  'jackie mott': { rate: 40 },
   'ruby underwood': { rate: 19.83, under18: true }   // under 18: super only in a week over 30 hours (add dob: 'YYYY-MM-DD' to switch on her 18th automatically)
 };
 const personOf = (r) => PERSON_RATES[String((r.employee && r.employee.fullName) || '').toLowerCase().replace(/\s+/g, ' ').trim()] || null;
@@ -705,12 +706,8 @@ const SALARY_LEAVE_FACTOR = 260 / 230;
 // Which venue (and, for Gun Cotton, which section) a shift or timesheet belongs to.
 function roublerClassify(locName, posName, mainPos, empName) {
   const loc = String(locName || ''), pos = String(posName || ''), main = String(mainPos || ''), who = String(empName || '').toLowerCase().replace(/\s+/g, ' ').trim();
-  const roast = /roast/i.test(pos) || /roast/i.test(main) || /roastery/i.test(loc);
-  // Directors (Ian) stay out of every wage %; but a director's Roastery shifts still count as roastery LABOUR HOURS
-  // for kg per labour hour (hours only, no wages).
-  if (ROUBLER_DIRECTORS.includes(who)) return roast ? { venue: 'roastery', section: null, director: true } : null;
-  // Roasters, roastery assistants and anything at the Roastery location count at the Roastery (its own tab), never at the cafes.
-  if (roast) return { venue: 'roastery', section: null };
+  if (ROUBLER_DIRECTORS.includes(who)) return null;
+  if (/roast/i.test(pos) || /roast/i.test(main) || /roastery/i.test(loc)) return null;
   // Anything labelled Dough Girlz / DG / Bakehouse (including the DG Bakehouse chefs) is Doughgirlz.
   if (/dough\s*girl|\bDG\b|bakehouse|\bcart\b/i.test(loc + ' ' + pos)) return { venue: 'doughgirlz', section: null };
   // Everything else is Gun Cotton cafe: kitchen (chefs, cooks, kitchen hands, dishes) or front of house.
@@ -894,7 +891,7 @@ function spreadHourly(map, r, total, day) {
 }
 async function roublerWages(env, from, to) {
   const incToday = to >= toBrisbane(new Date()).dateStr;
-  return cached(env, 'rbw53:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
+  return cached(env, 'rbw52:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
     const token = await roublerRefresh(env);
     const today = toBrisbane(new Date()).dateStr;
     const start = from + 'T00:00:00+10:00', end = to + 'T23:59:59+10:00';
@@ -1025,7 +1022,7 @@ async function roublerWages(env, from, to) {
       return avg;                                                                // everyone's average
     };
     const blank = () => ({ wages: 0, hours: 0, estimated: 0, rostered: false });
-    const out = { doughgirlz: blank(), guncotton: { ...blank(), sections: { foh: blank(), kitchen: blank() } }, roastery: { ...blank(), directorHours: 0, directorDaily: {} } };
+    const out = { doughgirlz: blank(), guncotton: { ...blank(), sections: { foh: blank(), kitchen: blank() } } };
     // First pass: each counted shift's base cost, its day and week, so under-18s' weekly hours are known.
     const counted = [], weekHrs = {}, people = {}, notClocked = {};
     const single = from === to ? from : null, hourlyAgg = {}, dailyAgg = {};   // one day: also work out wages hour by hour; every period: wages per day
@@ -1034,12 +1031,6 @@ async function roublerWages(env, from, to) {
       const id = r.employee && r.employee.id;
       let cls = roublerClassify(r.location && r.location.name, r.position && r.position.name, mainPos[id], r.employee && r.employee.fullName);
       if (!cls) return;
-      // A director's Roastery shift: hours only (for kg per labour hour), never wages, people or the hourly split.
-      if (cls.director) {
-        const h = (r.hours || 0) * (r.kind === 'shift' ? r.frac : 1), dd = toBrisbane(new Date(r.startTime)).dateStr;
-        out.roastery.directorHours += h; out.roastery.directorDaily[dd] = (out.roastery.directorDaily[dd] || 0) + h;
-        return;
-      }
       // A day where someone actually worked at the other venue from what Roubler says (see VENUE_OVERRIDES).
       const ov = venueOverrideFor(r.employee && r.employee.fullName, toBrisbane(new Date(r.startTime)).dateStr);
       if (ov) cls = { venue: ov.venue, section: ov.venue === 'guncotton' ? (ov.section || 'foh') : null };
@@ -1119,7 +1110,7 @@ async function roublerEmployeeList(env, token) {
 const KITCHEN_FOOD_RE = /kitchen|kids?\s*food|^food$|breakfast|lunch|dinner|all\s*day|special|^sides?$|focaccia|smoothie\s*bowl|open\s*food/i;
 async function rosterForecast(env, venue, days) {
   const today = toBrisbane(new Date()).dateStr, from = addDaysStr(today, 1), to = addDaysStr(today, days);
-  return cached(env, 'rfc10:' + venue + ':' + from + ':' + days, 300, async () => {
+  return cached(env, 'rfc11:' + venue + ':' + from + ':' + days, 300, async () => {
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -1657,8 +1648,6 @@ async function slot(env, from, to, trackingIdsList, venue, budget) {
       // (only its bills/expenses are), so use the till's own total as Revenue instead.
       if (out.accounting) out.accounting.revenue = b.sales;
     } catch (e) {}
-  } else if (venue === 'roastery') {
-    // No till: the Roastery's revenue is Xero's income tagged Location "Roastery" (wholesale invoices and online sales as they're entered).
   } else if (env.POS_API_TOKEN || env.POS_API_TOKEN_2) {
     try {
       out.pos = await squareCount(env, from, to, budget, 'doughgirlz');
@@ -1862,177 +1851,11 @@ async function apiMetrics(env, url) {
     trackingError,
     sources: {
       accounting: accStatus,
-      pos: venue === 'roastery' ? { configured: false, connected: false, org: null } : { configured: true, connected: venue === 'guncotton' ? true : (!!posStatus.connected || !!env.POS_API_TOKEN_2), org: venue === 'guncotton' ? 'Bepoz, then Square' : (posStatus.org || null), sandbox: false, lastSync: await lastSync(env, 'pos') },
+      pos: { configured: true, connected: venue === 'guncotton' ? true : (!!posStatus.connected || !!env.POS_API_TOKEN_2), org: venue === 'guncotton' ? 'Bepoz, then Square' : (posStatus.org || null), sandbox: false, lastSync: await lastSync(env, 'pos') },
       rostering: rosterStatus
     },
     periods
   });
-}
-
-// From the 'Roastery Efficiency Guidelines' spreadsheet (DAILY tab, 5 Oct – 29 Nov 2026), so the scorecard and the
-// four-week averages work straight away. [kg roasted, 9kg tins, 5kg tins, 1kg bags, 500g bags, 250g bags, other packed kg, labour hrs].
-// Anything entered in the dashboard for a day replaces that day's line here. Labour hours here are only used if Roubler has none.
-const ROASTERY_SEED_DAYS = {
-  '2026-10-05': [54,3,1,16,18,26,0,8.25],
-  '2026-10-06': [216,3,1,151,3,26,11.25,19.25],
-  '2026-10-07': [151.75,0,1,110,66,26,14.5,8.5],
-  '2026-10-08': [171,6,3,103,17,26,0,8.75],
-  '2026-10-09': [207,22,0,78,0,26,0,10.25],
-  '2026-10-10': [180.25,0,1,140,6,26,0,9],
-  '2026-10-11': [90,0,2,81,46,26,0,8.5],
-  '2026-10-12': [153,4,1,83,45,25,0,15.5],
-  '2026-10-13': [181.5,6,5,89,8,25,0,18.5],
-  '2026-10-14': [162,7,0,104,1,25,0,9],
-  '2026-10-15': [122,1,1,93,20,25,0,9.25],
-  '2026-10-16': [171.5,3,0,111,21,25,0,10],
-  '2026-10-17': [144,8,1,56,16,25,0,8],
-  '2026-10-18': [144.25,0,0,102,54,25,0,18],
-  '2026-10-19': [36,0,0,0,0,0,0,17.75],
-  '2026-10-20': [126,4,0,86,44,69.5,0,18],
-  '2026-10-21': [0,0,0,0,0,0,0,7.75],
-  '2026-10-22': [135,4,1,91,0,27.25,0,8],
-  '2026-10-23': [153,12,0,20,44,61,0,9.75],
-  '2026-10-24': [144.5,0,2,128,12,45,0,8.25],
-  '2026-10-25': [153,6,0,65,51,73.25,0,15.75],
-  '2026-10-26': [171,0,0,161,36,20,0,16.75],
-  '2026-10-27': [162,3,0,133,9,20,0,23],
-  '2026-10-28': [90,0,0,90,0,20,0,9.25],
-  '2026-10-29': [180,9,1,82,7,20,0,11.75],
-  '2026-10-30': [180,7,4,74,56,20,0,10],
-  '2026-10-31': [189.5,0,1,150,50,20,4,10.5],
-  '2026-11-01': [171.25,0,0,147,57,20,0,19.75],
-  '2026-11-02': [117,3,1,80,11,3,0,16.25],
-  '2026-11-03': [135,11,3,16,0,3,0.25,17.75],
-  '2026-11-04': [55,3,0,18,0,3,9.25,8.75],
-  '2026-11-05': [189,6,0,116,31,3,9.25,10.25],
-  '2026-11-06': [180.25,3,1,135,6,3,0.75,9.25],
-  '2026-11-07': [162.2,3,0,131,23,3,1.75,9.5],
-  '2026-11-08': [131,0,2,90,60,3,0.25,17],
-  '2026-11-09': [171,0,1,138,50,6,0,19.25],
-  '2026-11-10': [216.5,6,0,161,9,6,0.75,18],
-  '2026-11-11': [135,9,3,39,5,6,4.5,13.75],
-  '2026-11-12': [0,0,0,0,0,6,0,0],
-  '2026-11-13': [189,15,0,45,15,6,0.5,12.5],
-  '2026-11-14': [207.5,0,0,177,27,6,4.75,11],
-  '2026-11-15': [171.5,3,2,92,64,6,10.5,10.25],
-  '2026-11-16': [153.25,3,4,88,16,5,0,11],
-  '2026-11-17': [262,0,0,248,34,5,0,12],
-  '2026-11-18': [0,0,0,0,0,5,0,0],
-  '2026-11-19': [0,0,0,0,0,5,0,0],
-  '2026-11-20': [221.42,14,0,63,32,5,0,9.5],
-  '2026-11-21': [198,10,0,101,10,5,0,10.5],
-  '2026-11-22': [149.47,0,0,94,42,5,0,8.5],
-  '2026-11-23': [207.4,3,0,179,26,12,0,15.5],
-  '2026-11-24': [253.2,0,0,208,19,35,0,17.17],
-  '2026-11-25': [180,20,0,23,4,1,0,8],
-  '2026-11-26': [0,0,0,0,0,0,0,0],
-  '2026-11-27': [144.15,3,1,78,34,17,0,10.5],
-  '2026-11-28': [180.5,0,1,167,9,5,0,12.25],
-  '2026-11-29': [158.7,3,0,77,54,22,0,8.5]
-};
-// Weekly totals from the ACTUAL tab for the weeks before daily tracking started (Monday the week starts: [kg roasted, labour hrs]).
-const ROASTERY_SEED_WEEKS = { '2026-06-29': [1072.5,98.25], '2026-07-06': [1123.45,97.25], '2026-07-13': [1134.75,100], '2026-07-20': [1222.75,101.25], '2026-07-27': [1600,102.5], '2026-08-03': [960.3,91], '2026-08-10': [1138.3,106.75], '2026-08-17': [788.5,70], '2026-08-24': [902.5,59.75], '2026-08-31': [1310.25,81.5], '2026-09-07': [1138.25,84.75], '2026-09-14': [1017.75,80.5], '2026-09-21': [1008.5,84.75], '2026-09-28': [1031.75,74] };
-
-/* ---------------- Roastery: weekly scorecard (kg roasted, labour hours, kg per labour hour, green bean $/kg) ----------------
-   Kg roasted and bags packed are entered each day on the Roastery tab (saved here as 'rday:<date>').
-   Green beans used and their cost are entered once a week ('rgreen:<Monday>'), weighted by what was used, not what was bought.
-   Labour hours (and wages) come from Roubler: every shift at the Roastery location or in a roasting/roastery position. */
-const ROASTERY_TARGETS = { kgPerHrMin: 14, kgPerHrTarget: 16, kgPerHrStretch: 18, greenPerKgMax: 14, weeklyKgGoal: 2000 };
-const ROASTERY_PACK_KG = { t9: 9, t5: 5, b1: 1, b500: 0.5, b250: 0.25 };
-const roasteryPackedKg = (e) => (e.t9 || 0) * 9 + (e.t5 || 0) * 5 + (e.b1 || 0) + (e.b500 || 0) * 0.5 + (e.b250 || 0) * 0.25 + (e.other || 0);
-function roasterySeedDay(date) {
-  const s = ROASTERY_SEED_DAYS[date]; if (!s) return null;
-  return { kg: s[0], t9: s[1], t5: s[2], b1: s[3], b500: s[4], b250: s[5], other: s[6], sheetHours: s[7], source: 'sheet' };
-}
-async function roasteryDay(env, date) {
-  let e = null; try { const raw = await env.TOKENS.get('rday:' + date); e = raw ? JSON.parse(raw) : null; } catch (err) {}
-  if (e) return { ...e, source: 'entered' };
-  return roasterySeedDay(date);
-}
-// Roastery hours and wages from Roubler for one Monday–Sunday week. Finished weeks are remembered for 6 hours
-// (timesheets get approved after the week ends); the current week for a minute.
-async function roasteryRoubler(env, from, to) {
-  const today = toBrisbane(new Date()).dateStr;
-  return cached(env, 'rsrb3:' + from + ':' + to, to >= today ? 60 : 6 * 3600, async () => {
-    const r = await roublerWages(env, from, to);
-    const x = (r && r.roastery) || { wages: 0, hours: 0 };
-    return { hours: x.hours || 0, wages: x.wages || 0, estimated: x.estimated || 0, daily: x.daily || [], directorDaily: x.directorDaily || {} };
-  });
-}
-async function roasteryScorecard(env, weeks) {
-  const today = toBrisbane(new Date()).dateStr, thisMon = mondayOf(today);
-  const mons = []; for (let i = weeks - 1; i >= 0; i--) mons.push(addDaysStr(thisMon, -7 * i));
-  let roublerOk = true, roublerError = null;
-  try { await roublerRefresh(env); } catch (e) { roublerOk = false; roublerError = String(e && e.message || e).slice(0, 160); }
-  const out = await Promise.all(mons.map(async (mon) => {
-    const sun = addDaysStr(mon, 6), dates = listDates(mon, sun);
-    const [days, green, rb] = await Promise.all([
-      Promise.all(dates.map((d) => (d <= today ? roasteryDay(env, d) : null))),
-      env.TOKENS.get('rgreen:' + mon).then((x) => (x ? JSON.parse(x) : null)).catch(() => null),
-      roublerOk ? roasteryRoubler(env, mon, sun).catch((e) => { roublerError = String(e && e.message || e).slice(0, 160); return null; }) : null
-    ]);
-    const dayRows = dates.map((d, i) => { const e = days[i]; return e ? { date: d, kg: e.kg || 0, packed: roasteryPackedKg(e), t9: e.t9 || 0, t5: e.t5 || 0, b1: e.b1 || 0, b500: e.b500 || 0, b250: e.b250 || 0, other: e.other || 0, ian: e.ian || 0, notes: e.notes || '', source: e.source, sheetHours: e.sheetHours } : { date: d, missing: d <= today } });
-    const entered = dayRows.filter((d) => !d.missing && d.kg != null);
-    let kg = entered.reduce((a, d) => a + (d.kg || 0), 0), packed = entered.reduce((a, d) => a + (d.packed || 0), 0);
-    const sheetHrs = entered.reduce((a, d) => a + (d.sheetHours || 0), 0);
-    const seedW = ROASTERY_SEED_WEEKS[mon];
-    if (!entered.length && seedW) kg = seedW[0];
-    // Ian's roastery hours each day: his Roastery shifts in Roubler, or what's typed in on the day's entry, whichever is
-    // more (so a day that's both in Roubler and typed in isn't counted twice).
-    const dirDaily = (rb && rb.directorDaily) || {};
-    dayRows.forEach((d) => { if (d.missing === true && !dirDaily[d.date]) return; d.ianHours = Math.max(dirDaily[d.date] || 0, d.ian || 0); });
-    const ianHours = dayRows.reduce((a, d) => a + (d.ianHours || 0), 0);
-    const ianTyped = dayRows.filter((d) => d.source === 'entered').reduce((a, d) => a + (d.ianHours || 0), 0);
-    // Hours: Roubler's roastery shifts plus Ian's; if Roubler has no staff hours for the week (or can't be reached), the
-    // spreadsheet's hours (which already include any Ian hours on those days) plus Ian's hours on days entered here.
-    const staffHours = rb && rb.hours > 0 ? rb.hours : null;
-    let hours = staffHours != null ? staffHours + ianHours : null, hoursSource = hours != null ? 'Roubler' : null;
-    if (hours == null && sheetHrs > 0) { hours = sheetHrs + ianTyped; hoursSource = 'spreadsheet'; }
-    if (hours == null && seedW && seedW[1] > 0) { hours = seedW[1]; hoursSource = 'spreadsheet'; }
-    // Roubler answered but had no staff roastery shifts: Ian's hours alone. (If Roubler couldn't be reached, no hours rather than just Ian's.)
-    if (hours == null && rb && ianHours > 0) { hours = ianHours; hoursSource = 'Roubler'; }
-    const daysPassed = dates.filter((d) => d <= today).length;
-    return {
-      weekStart: mon, weekEnd: sun, current: mon === thisMon, daysPassed,
-      daysEntered: entered.length || (seedW ? 7 : 0), kg, packed: entered.length ? packed : null,
-      hours, hoursSource, ianHours: hoursSource === 'spreadsheet' ? ianTyped : ianHours, wages: rb ? rb.wages : null, wagesEstimated: rb ? rb.estimated : 0,
-      kgPerHr: hours > 0 && kg > 0 ? kg / hours : null,
-      greenKg: green ? green.greenKg : null, greenCost: green ? green.cost : null, greenNote: green ? green.note || '' : '',
-      greenPerKg: green && green.greenKg > 0 ? green.cost / green.greenKg : null,
-      days: dayRows
-    };
-  }));
-  // Rolling four-week average of the last four FINISHED weeks, weighted (total kg ÷ total hours; total $ ÷ total green kg).
-  const done = out.filter((w) => !w.current).slice(-4);
-  const kgW = done.filter((w) => w.kg > 0 && w.hours > 0), grW = done.filter((w) => w.greenKg > 0);
-  const sumK = kgW.reduce((a, w) => a + w.kg, 0), sumH = kgW.reduce((a, w) => a + w.hours, 0);
-  const rolling = {
-    weeks: done.length, kg: done.length ? done.reduce((a, w) => a + (w.kg || 0), 0) / done.length : null,
-    hours: done.length ? done.reduce((a, w) => a + (w.hours || 0), 0) / done.length : null,
-    kgPerHr: sumH > 0 ? sumK / sumH : null, kgPerHrWeeks: kgW.length,
-    greenPerKg: grW.length ? grW.reduce((a, w) => a + w.greenCost, 0) / grW.reduce((a, w) => a + w.greenKg, 0) : null, greenWeeks: grW.length
-  };
-  return { today, targets: ROASTERY_TARGETS, weeks: out, rolling, roublerError };
-}
-const rNum = (v, max) => { const n = parseFloat(v); return isFinite(n) && n >= 0 && n <= max ? Math.round(n * 100) / 100 : 0; };
-async function roasterySaveDay(env, body) {
-  const date = String((body && body.date) || '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ ok: false, error: 'Pick a date' }, 400);
-  if (date > toBrisbane(new Date()).dateStr) return json({ ok: false, error: 'That day hasn\'t happened yet' }, 400);
-  if (body.clear) { await env.TOKENS.delete('rday:' + date); return json({ ok: true, cleared: true }); }
-  const e = { kg: rNum(body.kg, 5000), t9: rNum(body.t9, 500), t5: rNum(body.t5, 500), b1: rNum(body.b1, 5000), b500: rNum(body.b500, 5000), b250: rNum(body.b250, 10000),
-    other: rNum(body.other, 5000), ian: rNum(body.ian, 24), notes: String(body.notes || '').slice(0, 300), at: new Date().toISOString() };
-  await env.TOKENS.put('rday:' + date, JSON.stringify(e));
-  return json({ ok: true, entry: { ...e, packed: roasteryPackedKg(e) } });
-}
-async function roasterySaveGreen(env, body) {
-  const mon = String((body && body.weekStart) || '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(mon) || mondayOf(mon) !== mon) return json({ ok: false, error: 'Pick a week' }, 400);
-  if (body.clear) { await env.TOKENS.delete('rgreen:' + mon); return json({ ok: true, cleared: true }); }
-  const greenKg = rNum(body.greenKg, 20000), cost = rNum(body.cost, 1000000);
-  if (!(greenKg > 0) || !(cost > 0)) return json({ ok: false, error: 'Enter both the green kg used and what it cost' }, 400);
-  await env.TOKENS.put('rgreen:' + mon, JSON.stringify({ greenKg, cost, note: String(body.note || '').slice(0, 300), at: new Date().toISOString() }));
-  return json({ ok: true, greenPerKg: cost / greenKg });
 }
 
 /* ---------------- Weekly report: a printable page and an email ---------------- */
@@ -2781,23 +2604,6 @@ export default {
           .map((c) => ({ time: bt(c.timeServer), status: c.clockStatus, name: names[c.employeeId], profileId: c.employeeId, location: c.location && c.location.name, onAShift: !!c.shiftId }));
         return json({ today, events, profilesMatching: [...new Set(events.map((e) => e.profileId))].length });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
-    }
-    // Roastery tab: the weekly scorecard, and saving a day's kg roasted / bags packed or a week's green beans.
-    if (path === '/api/roastery-scorecard') {
-      if (!loggedIn) return json({ error: 'auth' }, 401);
-      const weeks = Math.max(5, Math.min(26, parseInt(url.searchParams.get('weeks') || '8', 10) || 8));
-      try { const r = await roasteryScorecard(env, weeks); if (!owner) r.weeks.forEach((w) => { delete w.wages; }); return json(r); }
-      catch (e) { return json({ error: String(e && e.message || e) }); }
-    }
-    if (path === '/api/roastery-day' && request.method === 'POST') {
-      if (!loggedIn) return json({ error: 'auth' }, 401);
-      let body; try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'bad request' }, 400); }
-      return roasterySaveDay(env, body);
-    }
-    if (path === '/api/roastery-green' && request.method === 'POST') {
-      if (!loggedIn) return json({ error: 'auth' }, 401);
-      let body; try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'bad request' }, 400); }
-      return roasterySaveGreen(env, body);
     }
     if (path === '/api/roster-forecast') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
