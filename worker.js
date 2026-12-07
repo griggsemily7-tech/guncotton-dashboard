@@ -1897,7 +1897,8 @@ async function buildWeekReport(env, weekStart) {
   const from = weekStart, to = addDaysStr(weekStart, 6), pFrom = addDaysStr(weekStart, -7), pTo = addDaysStr(weekStart, -1), dates = listDates(from, to);
   const budget = { left: 80 };
   const [wWeek, wPrev] = await Promise.all([roublerWages(env, from, to).catch(() => null), roublerWages(env, pFrom, pTo).catch(() => null)]);
-  const out = { from, to, generatedAt: new Date().toISOString(), target: parseFloat(env.WAGE_TARGET) || 31, venues: [] };
+  const out = { from, to, generatedAt: new Date().toISOString(), target: 31, venues: [] };
+  try { const st = JSON.parse((await env.TOKENS.get('targets:v1')) || '{}'); out.target = parseFloat(st.wagetarget) || parseFloat(env.WAGE_TARGET) || 31; } catch (e) { out.target = parseFloat(env.WAGE_TARGET) || 31; }
   for (const [venue, label] of REPORT_VENUES) {
     let ids = null; try { ids = await Promise.all((VENUE_TRACKING_OPTIONS[venue] || []).map((n) => getTrackingIds(env, 'Location', n))); } catch (e) {}
     const [cur, prev] = await Promise.all([slot(env, from, to, ids, venue, budget).catch(() => ({})), slot(env, pFrom, pTo, ids, venue, budget).catch(() => ({}))]);
@@ -2186,6 +2187,19 @@ export default {
     const owner = loggedIn && await validOwner(env, getCookie(request, 'vd_owner'));   // unlocked with the owner password
     const ownerOnly = () => json({ error: 'This shows pay details. Unlock owner view first (Settings tab on the dashboard), then open this again.' }, 403);
 
+    if (path === '/api/targets') {   // shared default targets (each device can still override its own)
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      const tclean = (v) => String(v == null ? '' : v).replace(/[^0-9.]/g, '').slice(0, 6);
+      if (request.method === 'POST') {
+        if (!owner) return ownerOnly();
+        let b; try { b = await request.json(); } catch (e) { return json({ ok: false }, 400); }
+        const t = { wagetarget: tclean(b.wagetarget), cogstarget: tclean(b.cogstarget), profittarget: tclean(b.profittarget) };
+        await env.TOKENS.put('targets:v1', JSON.stringify(t));
+        return json(t);
+      }
+      let t = {}; try { t = JSON.parse((await env.TOKENS.get('targets:v1')) || '{}') || {}; } catch (e) {}
+      return json(t);
+    }
     if (path === '/api/owner-status') { if (!loggedIn) return json({ error: 'auth' }, 401); return json({ configured: !!env.OWNER_PASSWORD, unlocked: owner }); }
     if (path === '/api/owner-login' && request.method === 'POST') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
