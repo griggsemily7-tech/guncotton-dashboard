@@ -1110,7 +1110,7 @@ async function roublerEmployeeList(env, token) {
 const KITCHEN_FOOD_RE = /kitchen|kids?\s*food|^food$|breakfast|lunch|dinner|all\s*day|special|^sides?$|focaccia|smoothie\s*bowl|open\s*food/i;
 async function rosterForecast(env, venue, days) {
   const today = toBrisbane(new Date()).dateStr, from = addDaysStr(today, 1), to = addDaysStr(today, days);
-  return cached(env, 'rfc11:' + venue + ':' + from + ':' + days, 300, async () => {
+  return cached(env, 'rfc12:' + venue + ':' + from + ':' + days, 300, async () => {
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -1188,7 +1188,7 @@ async function rosterForecast(env, venue, days) {
       const usualNoKitchen = kDates.length ? kDates.reduce((a, hd) => a + (sales[hd] - kitchen[hd]), 0) / kDates.length : null;
       out.push({ ...r, usualSales: usual, weeksUsed: same.length, wagePct: usual ? r.wages / usual : null,
         usualKitchen, usualNoKitchen, kitchenWeeks: kDates.length, fohWages: r.sections.foh, kitchenWages: r.sections.kitchen,
-        fohPct: usualNoKitchen > 0 ? r.sections.foh / usualNoKitchen : null, kitchenPct: usualKitchen > 0 ? r.sections.kitchen / usualKitchen : null,
+        fohPct: usual > 0 ? r.sections.foh / usual : null, kitchenPct: usual > 0 ? r.sections.kitchen / usual : null,
         weekday: new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', timeZone: 'UTC' }) });
     }
     return { venue, from, to, pending: (hist.pending || 0) + kPending, days: out };
@@ -1934,7 +1934,7 @@ async function buildWeekReport(env, weekStart) {
       wages, hours: wv ? wv.hours : null, wagePct: wages != null && revenueIncl ? wages / revenueIncl : null, prevWages: pwv ? pwv.wages : null,
       prevWagePct: pwv && pIncl ? pwv.wages / pIncl : null,
       cogs: cur.accounting && cur.accounting.cogs != null ? cur.accounting.cogs : null, cogsPct: rollC && rollC.pct != null ? rollC.pct / 100 : (cur.accounting && cur.accounting.cogs != null && revenueEx ? cur.accounting.cogs / revenueEx : null),
-      fohPct: venue === 'guncotton' && (ksales - ks) > 0 ? kd.reduce((a, d) => a + d.foh, 0) / (ksales - ks) : null, kitchenPct: venue === 'guncotton' && ks > 0 ? kd.reduce((a, d) => a + d.kitchenWages, 0) / ks : null, kitchenSales: venue === 'guncotton' ? ks : null,
+      fohPct: venue === 'guncotton' && revenueIncl > 0 ? sum((d) => d.foh) / sum((d) => d.sales) : null, kitchenPct: venue === 'guncotton' && sum((d) => d.sales) > 0 ? sum((d) => d.kitchenWages) / sum((d) => d.sales) : null, kitchenSales: venue === 'guncotton' ? ks : null,
       fohWages: wv && wv.sections ? wv.sections.foh.wages : null, kitchenWages: wv && wv.sections ? wv.sections.kitchen.wages : null,
       fohHours: wv && wv.sections ? wv.sections.foh.hours : null, kitchenHours: wv && wv.sections ? wv.sections.kitchen.hours : null };
     // Doughgirlz sales goals for the week.
@@ -2028,15 +2028,15 @@ function rVenueSummary(v, t, pageBreak) {
   h += rKpis([
     { label: 'Wages (incl. super & leave)', value: rMoney(w.wages), sub: cafe && w.fohHours != null ? 'Front of house ' + Math.round(w.fohHours) + ' hrs · Kitchen ' + Math.round(w.kitchenHours) + ' hrs' : (w.hours != null ? Math.round(w.hours) + ' hours' : '') },
     { label: 'Cost of goods %', value: rPct(w.cogsPct), sub: w.cogsLabel ? w.cogsLabel : (v.xeroOk ? 'this week only' : 'Xero not available') },
-    cafe ? { label: 'Front of house %', value: rPct(w.fohPct), sub: 'vs sales without kitchen food' } : { label: 'Sales goals', value: v.goals && v.goals.goal ? Math.round(v.goals.total / v.goals.goal * 100) + '%' : '–', sub: 'of the weekly goal' },
-    cafe ? { label: 'Kitchen %', value: rPct(w.kitchenPct), sub: 'vs kitchen food sales ' + rMoney(w.kitchenSales) } : { label: 'Discounts given', value: rMoney(v.discounts.reduce((a, d) => a + d.amount, 0)), sub: '' }
+    cafe ? { label: 'Front of house %', value: rPct(w.fohPct), sub: 'wages vs all sales' } : { label: 'Sales goals', value: v.goals && v.goals.goal ? Math.round(v.goals.total / v.goals.goal * 100) + '%' : '–', sub: 'of the weekly goal' },
+    cafe ? { label: 'Kitchen %', value: rPct(w.kitchenPct), sub: 'wages vs all sales' } : { label: 'Discounts given', value: rMoney(v.discounts.reduce((a, d) => a + d.amount, 0)), sub: '' }
   ]);
   // Sales by day
   h += rH2('Sales by day') + rVBars(v.days.map((d) => ({ label: rDate(d.date, { weekday: 'short' }), value: d.sales, display: d.sales ? rMoney(d.sales) : '' })), 140);
   h += '<div style="height:10px"></div>' + rTable('<tr>' + rTh('Day', 'left') + rTh('Sales') + rTh('Txns') + rTh('Wages') + rTh('Wage %') + (cafe ? rTh('Front') + rTh('Kitchen') + rTh('Hrs front') + rTh('Hrs kitchen') : '') + rTh('vs last wk') + '</tr>' +
     v.days.map((d) => { const wp = d.sales ? d.wages / d.sales : null, kd = d.kitchenSales != null && d.kitchenSales > 0;
       return '<tr>' + rTd(rDate(d.date), 'left') + rTd(rMoney(d.sales)) + rTd(d.count) + rTd(rMoney(d.wages)) + rTd(rPct(wp), 'right', 'font-weight:bold;color:' + rWageCol(wp, t)) +
-        (cafe ? rTd(d.sales - (d.kitchenSales || 0) > 0 && kd ? rPct(d.foh / (d.sales - d.kitchenSales)) : '–') + rTd(kd ? rPct(d.kitchenWages / d.kitchenSales) : '–') + rTd(Math.round(d.fohHours * 10) / 10) + rTd(Math.round(d.kitchenHours * 10) / 10) : '') + rTd(d.prevSales ? rDelta(d.sales, d.prevSales) : '–') + '</tr>'; }).join('') +
+        (cafe ? rTd(d.sales > 0 ? rPct(d.foh / d.sales) : '–') + rTd(d.sales > 0 ? rPct(d.kitchenWages / d.sales) : '–') + rTd(Math.round(d.fohHours * 10) / 10) + rTd(Math.round(d.kitchenHours * 10) / 10) : '') + rTd(d.prevSales ? rDelta(d.sales, d.prevSales) : '–') + '</tr>'; }).join('') +
     (cafe ? '<tr>' + rTd('<b>Week</b>', 'left') + rTd('<b>' + rMoney(v.days.reduce((a, d) => a + d.sales, 0)) + '</b>') + rTd('<b>' + v.days.reduce((a, d) => a + d.count, 0) + '</b>') + rTd('<b>' + rMoney(w.wages) + '</b>') + rTd('<b>' + rPct(w.wagePct) + '</b>') + rTd('') + rTd('') + rTd('<b>' + (w.fohHours != null ? Math.round(w.fohHours * 10) / 10 : '–') + '</b>') + rTd('<b>' + (w.kitchenHours != null ? Math.round(w.kitchenHours * 10) / 10 : '–') + '</b>') + rTd('') + '</tr>' : '') + '</table>');
   // Wage % by day bars
   const maxW = Math.max(0.0001, ...v.days.map((d) => (d.sales ? d.wages / d.sales : 0)));
@@ -2057,7 +2057,7 @@ function rDayPage(v, d, t) {
   let h = '<div class="daypage" style="page-break-before:always;font-family:Arial,Helvetica,sans-serif">';
   h += '<div style="background:' + R.navy + ';color:#fff;padding:12px 16px;border-radius:8px;font-size:18px;font-weight:bold;margin-top:18px">' + rEsc(v.label) + ' <span style="font-weight:normal;font-size:14px;color:#9aa5b1">· ' + rDate(d.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + '</span></div>';
   h += rKpis([{ label: 'Sales (incl. GST)', value: rMoney(d.sales), sub: d.prevSales ? rDelta(d.sales, d.prevSales) + ' vs last ' + d.weekday : '' }, { label: 'Transactions', value: tx, sub: tx ? 'avg $' + (d.sales / tx).toFixed(2) : '' },
-    { label: 'Wage %', value: rPct(wp), color: rWageCol(wp, t), sub: rMoney(d.wages) + ' wages · ' + (cafe ? 'front ' + Math.round(d.fohHours * 10) / 10 + 'h · kitchen ' + Math.round(d.kitchenHours * 10) / 10 + 'h' : Math.round(d.hours * 10) / 10 + ' hrs') }, cafe ? { label: 'Front / kitchen %', value: (d.kitchenSales > 0 && d.sales - d.kitchenSales > 0 ? rPct(d.foh / (d.sales - d.kitchenSales), 0) : '–') + ' / ' + (d.kitchenSales > 0 ? rPct(d.kitchenWages / d.kitchenSales, 0) : '–'), sub: 'kitchen food ' + (d.kitchenSales != null ? rMoney(d.kitchenSales) : 'n/a') } : { label: 'Staff', value: d.people.length, sub: 'people worked' }]);
+    { label: 'Wage %', value: rPct(wp), color: rWageCol(wp, t), sub: rMoney(d.wages) + ' wages · ' + (cafe ? 'front ' + Math.round(d.fohHours * 10) / 10 + 'h · kitchen ' + Math.round(d.kitchenHours * 10) / 10 + 'h' : Math.round(d.hours * 10) / 10 + ' hrs') }, cafe ? { label: 'Front / kitchen %', value: (d.sales > 0 ? rPct(d.foh / d.sales, 0) : '–') + ' / ' + (d.sales > 0 ? rPct(d.kitchenWages / d.sales, 0) : '–'), sub: 'both vs all sales · kitchen food ' + (d.kitchenSales != null ? rMoney(d.kitchenSales) : 'n/a') } : { label: 'Staff', value: d.people.length, sub: 'people worked' }]);
   if (d.hourly.length) {
     const peak = d.hourly.reduce((b, x) => (x.sales > b.sales ? x : b), d.hourly[0]);
     h += rH2('Revenue per hour') + rVBars(d.hourly.map((x) => ({ label: (x.hour % 12 || 12) + (x.hour < 12 ? 'a' : 'p'), value: x.sales, display: x.sales && (d.hourly.length <= 12 || x === peak) ? rMoney(x.sales) : '', color: x === peak && x.sales ? R.blue : '#93b4f5' })), 140);
