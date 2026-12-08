@@ -630,10 +630,9 @@ async function getCafeSplit(from, to){
 function splitPcts(days){
   const sum = (a,f)=> a.reduce((t,d)=>t+(f(d)||0),0);
   const sales = sum(days,d=>d.sales), wages = sum(days,d=>d.wages);
-  const kd = days.filter(d=>d.kitchenSales!=null), ks = sum(kd,d=>d.kitchenSales), ksales = sum(kd,d=>d.sales);
   return { all: sales>0 ? wages/sales*100 : null,
-           foh: (ksales-ks)>0 ? sum(kd,d=>d.foh)/(ksales-ks)*100 : null,
-           kit: ks>0 ? sum(kd,d=>d.kitchenWages)/ks*100 : null };
+           foh: sales>0 ? sum(days,d=>d.foh)/sales*100 : null,
+           kit: sales>0 ? sum(days,d=>d.kitchenWages)/sales*100 : null };
 }
 async function fillCardSplit(){
   const el = document.getElementById('cardSplit'); if(!el) return;
@@ -657,7 +656,7 @@ async function fillCardSplit(){
 }
 
 // Roster tab: rostered wages for the next two weeks vs the usual sales for each weekday.
-// Cafe: three percentages: all staff vs all sales; front of house vs sales without kitchen food; kitchen vs kitchen food.
+// Cafe: three percentages: all staff, front of house and kitchen, each vs all sales.
 async function loadRoster(){
   const el = document.getElementById('rosterBody');
   const venue = currentVenue, cafe = venue==='guncotton';
