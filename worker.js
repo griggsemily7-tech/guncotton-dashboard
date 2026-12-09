@@ -3284,9 +3284,9 @@ export default {
       try {
         await roublerRefresh(env);
         const [c, p] = await Promise.all([roublerWages(env, ...cur.split(':')), ok(prev) ? roublerWages(env, ...prev.split(':')) : null]);
-        // Per-person names, hours and pay stay on the server (they're used for the totals and the weekly email, but never sent to the browser).
-        const strip = (x) => { if (!x) return x; const o = {}; Object.keys(x).forEach((v) => { const b = x[v]; if (!b || typeof b !== 'object') { o[v] = b; return; } const c = { ...b }; delete c.people; delete c.notClockedIn; if (c.hourly) c.hourly = c.hourly.map((h) => { const { who, ...rest } = h; return rest; }); o[v] = c; }); return o; };
-        return json(owner ? { cur: c, prev: p } : { cur: strip(c), prev: strip(p) });
+        // Without owner view the browser gets each person's name, hours and times, but never their pay.
+        const strip = (x) => { if (!x) return x; const o = {}; Object.keys(x).forEach((v) => { const b = x[v]; if (!b || typeof b !== 'object') { o[v] = b; return; } const c = { ...b }; c.people = (c.people || []).map(({ cost, perHour, basePerHour, superPerHour, leavePerHour, ...rest }) => rest); if (c.hourly) c.hourly = c.hourly.map((h) => { const { who, ...rest } = h; return rest; }); o[v] = c; }); return o; };
+        return json(owner ? { cur: c, prev: p, owner: true } : { cur: strip(c), prev: strip(p), owner: false });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
     }
     if (path === '/api/square-breakdown-range') {
