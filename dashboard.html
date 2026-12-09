@@ -114,8 +114,10 @@
   .sgroup{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:18px 6px 4px;font-weight:700;font-size:16px}
   .sgroup:first-child{margin-top:0}
   .sgroup small{font-weight:400;color:var(--muted);font-size:13px;text-align:right}
+  .srow.slim,.shead.slim{grid-template-columns:minmax(140px,1fr) 70px}
   .swrap{overflow-x:auto}
   .swrap>div{min-width:720px}
+  .swrap.slimw>div{min-width:0}
   @media(max-width:600px){.srow,.shead{font-size:13px}}
   .citems{display:none;padding-left:16px}
   .irow{cursor:pointer}
@@ -274,6 +276,7 @@ const METRICS_BY_VENUE = {
     {key:'wagepct', label:'Wage %', src:'Xero'}
   ]
 };
+let IS_OWNER = false;
 let currentVenue = localStorage.getItem('vd_venue') || 'guncotton';
 if(!METRICS_BY_VENUE[currentVenue]) currentVenue = 'guncotton';
 let METRICS = METRICS_BY_VENUE[currentVenue];
@@ -417,7 +420,7 @@ async function fetchData(silent){
   const rbKey = r.from+':'+r.to+':'+pr.from+':'+pr.to+':'+currentVenue;
   const rbP = fetch('/api/roubler-wages?cur='+r.from+':'+r.to+'&prev='+pr.from+':'+pr.to, {cache:'no-store'})
     .then(x=>x.ok ? x.json() : {error:'Roubler answered with an error ('+x.status+')'}).catch(()=>({error:'could not reach Roubler'}))
-    .then(rb=>{ if(rb && !rb.error && rb.cur) RB_LAST[rbKey] = rb; return rb; });
+    .then(rb=>{ if(rb && !rb.error && rb.cur){ RB_LAST[rbKey] = rb; IS_OWNER = !!rb.owner; } return rb; });
   const res = await fetch(url, {cache:'no-store'});
   if(myGen !== fetchGen) return; // a newer tab switch/period change has already started a fresher fetch — drop this stale one
   if(res.status===401){ location.reload(); return; }
@@ -1264,14 +1267,14 @@ function renderStaff(rb, revenue){
   const rr = rangeFor(pv), multiDay = rr.from !== rr.to;
   const money = (n)=> '$'+Math.round(n).toLocaleString();
   const pct = (n)=> revenue ? ' · '+(n/(revenue*VG())*100).toFixed(1)+'% of sales' : '';
-  const head = '<div class="shead"><span>Name</span><span>Hours</span><span title="Roubler&#39;s cost per hour worked – base rate plus any weekend, early-morning or other penalty rates">Pay per hour</span><span>Super</span><span>Holiday &amp; sick</span><span>Total per hour</span><span>Total cost</span></div>';
+  const head = !IS_OWNER ? '<div class="shead slim"><span>Name</span><span>Hours</span></div>' : '<div class="shead"><span>Name</span><span>Hours</span><span title="Roubler&#39;s cost per hour worked – base rate plus any weekend, early-morning or other penalty rates">Pay per hour</span><span>Super</span><span>Holiday &amp; sick</span><span>Total per hour</span><span>Total cost</span></div>';
   // Hourly rate, super and holiday & sick pay are per hour; Total cost is everything for their hours.
   const ph = (n)=> '$'+(n||0).toFixed(2);
   // Clock-in and clock-out times for a single day (the rostered times, marked, if they haven't clocked in).
   const fmtT = (iso)=> new Date(iso).toLocaleTimeString('en-AU',{hour:'numeric',minute:'2-digit',timeZone:'Australia/Brisbane'}).replace(' ','').toLowerCase();
   const timesHtml = (p)=> (p.times && p.times.length) ? '<div style="font-size:12px;color:var(--muted);margin-top:2px;font-weight:400">'+
     p.times.map(t=> fmtT(t.in)+' – '+(t.out ? fmtT(t.out) : '<span style="color:var(--good)">still in</span>')+(t.src==='roster' ? ' <span style="color:var(--warn)">(rostered, not clocked)</span>' : '')+(t.forgot ? ' <span style="color:var(--warn)">(rostered end)</span>' : '')).join(' · ')+'</div>' : '';
-  const row = (p)=> '<div class="srow"><span>'+escHtml(p.name)+(p.salaried?' <span style="color:var(--muted);font-size:12px">salary</span>':'')+
+  const row = (p)=> '<div class="srow'+(IS_OWNER?'':' slim')+'"><span>'+escHtml(p.name)+(p.salaried?' <span style="color:var(--muted);font-size:12px">salary</span>':'')+
     (p.estimated?' <span title="Includes an estimate – timesheet not costed yet" style="color:var(--warn)">*</span>':'')+
     (p.forgotOut?' <span title="Still clocked in after their rostered finish, so counted only until the rostered end. Ask them to fix the clock-out in Roubler." style="display:inline-block;font-size:11px;font-weight:700;color:#1b2530;background:var(--warn);border-radius:4px;padding:0 5px">no clock-out</span>':'')+
     (p.trial?' <span title="New-person trial: paid a flat $30 an hour, no super" style="display:inline-block;font-size:11px;font-weight:700;color:#FFFFFF;background:#6366f1;border-radius:4px;padding:0 5px">trial</span>':'')+
@@ -1279,12 +1282,12 @@ function renderStaff(rb, revenue){
     (p.longShift?' <span title="A timesheet over 12 hours long – they may have forgotten to clock out. Fix the clock-out in Roubler." style="display:inline-block;font-size:11px;font-weight:700;color:#FFFFFF;background:var(--bad);border-radius:4px;padding:0 5px">check clock-out'+(p.longShift>1?' ×'+p.longShift:'')+'</span>':'')+
     (p.noClock?' <span title="Rostered but no timesheet (didn&#39;t clock in) – counted from the roster. Fix the timesheet in Roubler." style="display:inline-block;font-size:11px;font-weight:700;color:#FFFFFF;background:var(--warn);border-radius:4px;padding:0 5px">no clock-in'+(p.noClock>1?' ×'+p.noClock:'')+'</span>':'')+timesHtml(p)+'</span>'+
     '<span>'+(Math.round(p.hours*100)/100)+'</span>'+
-    '<span>'+ph(p.basePerHour)+'</span>'+
+    (!IS_OWNER ? '</div>' : '<span>'+ph(p.basePerHour)+'</span>'+
     '<span>'+(p.superPerHour > 0.005 ? ph(p.superPerHour) : '<span style="color:var(--muted)" title="Under 18 – no super this week">–</span>')+'</span>'+
     '<span>'+(p.salaried ? ph(p.leavePerHour) : '<span style="color:var(--muted)">–</span>')+'</span>'+
     '<span><b>'+ph(p.perHour)+'</b></span>'+
-    '<span><b>'+money(p.cost)+'</b></span></div>';
-  const group = (title, list, total)=> list.length ? '<div class="sgroup"><span>'+title+'</span><small>'+money(total.wages)+' · '+(Math.round(total.hours*10)/10)+' hrs'+pct(total.wages)+'</small></div><div class="swrap"><div>'+head+list.map(row).join('')+'</div></div>' : '';
+    '<span><b>'+money(p.cost)+'</b>'+(revenue ? '<div style="font-size:11px;color:var(--muted);font-weight:400">'+(p.cost/(revenue*VG())*100).toFixed(1)+'% of sales</div>' : '')+'</span></div>');
+  const group = (title, list, total)=> list.length ? '<div class="sgroup"><span>'+title+'</span><small>'+(IS_OWNER ? money(total.wages)+' · ' : '')+(Math.round(total.hours*10)/10)+' hrs'+(IS_OWNER || list.length>1 ? pct(total.wages) : '')+'</small></div><div class="swrap'+(IS_OWNER?'':' slimw')+'"><div>'+head+list.map(row).join('')+'</div></div>' : '';
   let html = '';
   if(currentVenue==='guncotton' && rb.sections){
     html += group('Front of house', rb.people.filter(p=>p.section==='foh'||p.section==='both'), rb.sections.foh);
@@ -1292,7 +1295,7 @@ function renderStaff(rb, revenue){
   } else {
     html += group('Staff', rb.people, rb);
   }
-  const notes = ['Pay per hour = Roubler\'s cost per hour worked, so it includes weekend, early-morning and other penalty rates (it can be a little above someone\'s base rate)', 'Super and holiday & sick are per hour', 'Total per hour = pay + super + holiday & sick', 'Total cost = total per hour × hours', '– = not applicable (under 18 / not salaried)'];
+  const notes = !IS_OWNER ? ['Pay rates are hidden. Unlock owner view in Settings to see them'] : ['Pay per hour = Roubler\'s cost per hour worked, so it includes weekend, early-morning and other penalty rates (it can be a little above someone\'s base rate)', 'Super and holiday & sick are per hour', 'Total per hour = pay + super + holiday & sick', 'Total cost = total per hour × hours', '– = not applicable (under 18 / not salaried)'];
   if(multiDay) notes.push('totals for the whole period, average per hour');
   if(rb.rostered) notes.push('today counts shifts so far, from the roster');
   if(rb.people.some(p=>p.estimated)) notes.push('* includes an estimate (timesheet not costed yet)');
@@ -1391,7 +1394,7 @@ function renderCards(data){
       targetLines.wagepct += '<div id="cardSplit" data-range="'+key+'">'+(CAFE_CARD[key] || '<div style="color:var(--muted);font-size:12px;margin-top:8px">Working out the split…</div>')+'</div>';
       setTimeout(fillCardSplit, 0);
     }
-    if (rb.people && rb.people.length) targetLines.wagepct += '<br><a href="#staffSection" style="color:inherit">See staff costs ↓</a>';
+    if (rb.people && rb.people.length) targetLines.wagepct += '<br><a href="#staffSection" style="color:inherit">'+(IS_OWNER ? 'See staff costs ↓' : 'See who worked ↓')+'</a>';
   }
   renderStaff(rb, revenue);
   window.LAST_COGS = rc || null;
