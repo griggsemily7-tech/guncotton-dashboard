@@ -1118,8 +1118,55 @@ async function roublerEmployeeList(env, token) {
 }
 // Square categories at the cafe that count as kitchen food sales (what the kitchen makes). Change this list if the cafe's categories change.
 const KITCHEN_FOOD_RE = /kitchen|kids?\s*food|^food$|breakfast|lunch|dinner|all\s*day|special|^sides?$|focaccia|smoothie\s*bowl|open\s*food/i;
-async function rosterForecast(env, venue, days) {
-  const today = toBrisbane(new Date()).dateStr, from = addDaysStr(today, 1), to = addDaysStr(today, days);
+// Today's projection (Roster tab): if the roster stays as it is and sales keep going the way today's usual shape says,
+// what will the wage % be at the end of the day, and what would sending someone home early do?
+async function todayProjection(env, venue) {
+  return cached(env, 'tdp1:' + venue + ':' + toBrisbane(new Date()).dateStr, 60, async () => {
+    const now = new Date(), today = toBrisbane(now).dateStr, nowFrac = toBrisbane(now).hour + now.getUTCMinutes() / 60;
+    // Sales so far today, and the same weekday's last 4 trading days (hour by hour) to learn how much of a normal day is usually done by now.
+    const sofar = await hourlySalesFor(env, venue, today).catch(() => []);
+    const salesSoFar = sofar.reduce((a, h) => a + h.sales, 0);
+    const shares = [], totals = [];
+    for (let k = 1; k <= 6 && totals.length < 4; k++) {
+      const hd = addDaysStr(today, -7 * k);
+      const hrs = await cached(env, 'hsf2:' + venue + ':' + hd, 21600, () => hourlySalesFor(env, venue, hd)).catch(() => []);
+      const tot = hrs.reduce((a, h) => a + h.sales, 0); if (!(tot > 0)) continue;
+      let done = 0; hrs.forEach((h) => { if (h.hour + 1 <= nowFrac) done += h.sales; else if (h.hour < nowFrac) done += h.sales * (nowFrac - h.hour); });
+      totals.push(tot); shares.push(done / tot);
+    }
+    const usualFull = totals.length ? totals.reduce((a, b) => a + b, 0) / totals.length : null;
+    const share = shares.length ? shares.reduce((a, b) => a + b, 0) / shares.length : null;
+    const projectedSales = share != null && share >= 0.1 && salesSoFar > 0 ? salesSoFar / share : null;
+    // Wages: the whole rostered day, except people who have already gone home (they count what they actually worked).
+    const fc = await rosterForecast(env, venue, 1, true);
+    const day = (fc.days && fc.days[0]) || { people: [], wages: 0 };
+    let wv = null; try { wv = (await roublerWages(env, today, today))[venue] || null; } catch (e) {}
+    const actual = {}; ((wv && wv.people) || []).forEach((p) => { actual[nameKey(p.name)] = p; });
+    const byKey = {};
+    (day.people || []).forEach((p) => { const k = nameKey(p.name), b = byKey[k] || (byKey[k] = { name: p.name, cost: 0, hours: 0, end: p.end, start: p.start }); b.cost += p.cost || 0; b.hours += p.hours || 0; if (String(p.end) > String(b.end)) b.end = p.end; if (String(p.start) < String(b.start)) b.start = p.start; });
+    let wages = 0; const remaining = [];
+    Object.keys(byKey).forEach((k) => {
+      const b = byKey[k], a = actual[k], endMs = new Date(b.end).getTime(), startMs = new Date(b.start).getTime();
+      const outs = a && a.times ? a.times.filter((t) => t.out).map((t) => new Date(t.out).getTime()) : [];
+      const stillIn = a && a.times && a.times.some((t) => !t.out && t.src !== 'roster');
+      const wentHome = outs.length && !stillIn && Math.max(...outs) < endMs - 10 * 60000 && Math.max(...outs) <= now.getTime();
+      if (wentHome && a) { wages += a.cost || 0; return; }
+      wages += b.cost;
+      if (endMs > now.getTime()) {
+        const left = (endMs - Math.max(now.getTime(), startMs)) / (endMs - startMs || 1);
+        remaining.push({ name: b.name, end: b.end, hoursLeft: Math.round(b.hours * left * 10) / 10, saves: Math.round(b.cost * left * 100) / 100 });
+      }
+    });
+    Object.keys(actual).forEach((k) => { if (!byKey[k]) wages += actual[k].cost || 0; });   // worked but wasn't rostered
+    const base = projectedSales != null ? projectedSales : usualFull;
+    remaining.forEach((r) => { r.pctIfHome = base > 0 ? Math.max(0, wages - r.saves) / base : null; });
+    remaining.sort((a, b) => String(a.end).localeCompare(String(b.end)));
+    return { venue, date: today, nowFrac, salesSoFar, usualSoFar: usualFull != null && share != null ? usualFull * share : null, share, usualFull, projectedSales,
+      wages, wagePct: base > 0 ? wages / base : null, wagePctOnUsual: usualFull > 0 ? wages / usualFull : null, usingUsual: projectedSales == null, remaining, weeksUsed: totals.length };
+  });
+}
+async function rosterForecast(env, venue, days, startToday) {   // startToday: begin with today instead of tomorrow
+  const today = toBrisbane(new Date()).dateStr, from = startToday ? today : addDaysStr(today, 1), to = addDaysStr(today, startToday ? days - 1 : days);
   return cached(env, 'rfc13:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
@@ -3269,6 +3316,13 @@ export default {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       let body; try { body = await request.json(); } catch (e) { return json({ ok: false, error: 'bad request' }, 400); }
       return roasterySaveGreen(env, body);
+    }
+    if (path === '/api/today-projection') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton';
+      if (url.searchParams.get('fresh') === '1') { const k = 'tdp1:' + venue + ':' + toBrisbane(new Date()).dateStr; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }
+      try { const r = await todayProjection(env, venue); return json(owner ? r : { ...r, remaining: r.remaining.map(({ saves, pctIfHome, ...rest }) => rest) }); }
+      catch (e) { return json({ error: String(e && e.message || e).slice(0, 200) }); }
     }
     if (path === '/api/roster-forecast') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
