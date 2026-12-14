@@ -1120,7 +1120,7 @@ async function roublerEmployeeList(env, token) {
 const KITCHEN_FOOD_RE = /kitchen|kids?\s*food|^food$|breakfast|lunch|dinner|all\s*day|special|^sides?$|focaccia|smoothie\s*bowl|open\s*food/i;
 async function rosterForecast(env, venue, days) {
   const today = toBrisbane(new Date()).dateStr, from = addDaysStr(today, 1), to = addDaysStr(today, days);
-  return cached(env, 'rfc12:' + venue + ':' + from + ':' + days, 300, async () => {
+  return cached(env, 'rfc13:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -1192,6 +1192,7 @@ async function rosterForecast(env, venue, days) {
       const same = []; for (let k = 1; k <= 6 && same.length < 4; k++) { const hd = addDaysStr(d, -7 * k); if (hd < today && sales[hd] > 0) same.push(sales[hd]); }
       const usual = same.length ? same.reduce((a, b) => a + b, 0) / same.length : null;
       r.people.sort((a, b) => String(a.start).localeCompare(String(b.start)) || a.name.localeCompare(b.name));
+      r.draftCount = r.people.filter((p) => p.draft).length; r.draftWages = r.people.reduce((a, p) => a + (p.draft ? (p.cost || 0) : 0), 0);
       // Three roster percentages (cafe): everyone vs all sales; front of house vs sales without kitchen food; kitchen vs kitchen food.
       const kDates = []; for (let k = 1; k <= 6 && kDates.length < 4; k++) { const hd = addDaysStr(d, -7 * k); if (hd < today && sales[hd] > 0 && kitchen[hd] != null) kDates.push(hd); }
       const usualKitchen = kDates.length ? kDates.reduce((a, hd) => a + kitchen[hd], 0) / kDates.length : null;
@@ -3273,7 +3274,8 @@ export default {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton';
       const days = Math.max(1, Math.min(21, parseInt(url.searchParams.get('days') || '14', 10) || 14));
-      try { const r = await rosterForecast(env, venue, days); return json(owner ? r : { ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest) })) }); }
+      if (url.searchParams.get('fresh') === '1') { const k = 'rfc13:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
+      try { const r = await rosterForecast(env, venue, days); return json(owner ? r : { ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest), draftWages: undefined })) }); }
       catch (e) { return json({ error: String(e && e.message || e) }); }
     }
     if (path === '/api/roubler-wages') {
