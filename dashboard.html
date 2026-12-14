@@ -694,7 +694,9 @@ async function loadRoster(fresh){
   const quiet = el.querySelector('.rrow') != null;   // already showing a roster: refresh it without blanking the screen
   if(!quiet) el.innerHTML = '<div style="color:var(--muted)">Loading…</div>';
   let data;
-  try { data = await fetch('/api/roster-forecast?venue='+venue+'&days=14'+(fresh?'&fresh=1':''), {cache:'no-store'}).then(r=>r.json()); }
+  let tp = null;
+  const tpP = fetch('/api/today-projection?venue='+venue+(fresh?'&fresh=1':''), {cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null);
+  try { data = await fetch('/api/roster-forecast?venue='+venue+'&days=14'+(fresh?'&fresh=1':''), {cache:'no-store'}).then(r=>r.json()); tp = await tpP; }
   catch(e){ el.innerHTML = '<div style="color:var(--muted)">Not available</div>'; return; }
   if(venue !== currentVenue) return;
   if(!data || data.error){ el.innerHTML = '<div style="color:var(--muted)">Roster not available'+(data && data.error ? ': '+escHtml(String(data.error).slice(0,120)) : '')+'</div>'; return; }
@@ -740,7 +742,23 @@ async function loadRoster(fresh){
   const stamp = new Date().toLocaleTimeString('en-AU',{hour:'numeric',minute:'2-digit',timeZone:'Australia/Brisbane'}).replace(' ','').toLowerCase();
   const top = '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:0 0 10px;font-size:13px;color:var(--muted)"><span>'+(dCount ? '<b style="color:var(--warn)">'+dCount+' draft shift'+(dCount===1?'':'s')+'</b> not published yet (counted below)'+(dWages ? ' · '+m(dWages)+' in the next 7 days' : '') : 'All rostered shifts are published')+'</span><span>Checked '+stamp+' · updates every minute <button class="btn" id="rosterRefresh" style="margin-left:8px;padding:4px 10px">Refresh now</button></span></div>'+
     (changes.length ? '<div style="margin:0 0 12px;padding:8px 12px;border-radius:10px;background:rgba(245,158,11,.14);font-size:13px"><b style="color:var(--warn)">Changed in Roubler since you last looked</b><br>'+changes.map(escHtml).join('<br>')+'</div>' : '');
-  el.innerHTML = top + html;
+  // Today: if the roster stays the same and sales carry on the usual way, where does the wage % finish?
+  let todayHtml = '';
+  if(tp && !tp.error && tp.date){
+    const tcol = (p)=> (p==null || isNaN(target)) ? 'inherit' : (p*100 > target ? 'var(--warn)' : 'var(--good)');
+    const ft = (iso)=> fmtT(iso);
+    const base = tp.usingUsual ? tp.usualFull : tp.projectedSales;
+    let lines = '<div><b>Today so far</b> '+m(tp.salesSoFar)+(tp.usualSoFar!=null ? ' <span style="color:var(--muted)">(usually about '+m(tp.usualSoFar)+' by now)</span>' : '')+'</div>';
+    if(tp.projectedSales!=null) lines += '<div>On this pace the day finishes at about <b>'+m(tp.projectedSales)+'</b>'+(tp.usualFull!=null ? ' <span style="color:var(--muted)">(a usual day is '+m(tp.usualFull)+')</span>' : '')+'</div>';
+    else lines += '<div style="color:var(--muted)">Too early in the day to work out a pace, so this uses a usual day'+(tp.usualFull!=null ? ' ('+m(tp.usualFull)+')' : '')+'</div>';
+    lines += '<div>Roster as it stands: <b>'+m(tp.wages)+'</b> wages = <b style="color:'+tcol(tp.wagePct)+'">'+pc(tp.wagePct)+'</b>'+(isNaN(target)?'':' <span style="color:var(--muted)">(target '+target+'%)</span>')+(tp.wagePctOnUsual!=null && !tp.usingUsual ? ' <span style="color:var(--muted)">· '+pc(tp.wagePctOnUsual)+' if it is a usual day</span>' : '')+'</div>';
+    const rem = (tp.remaining||[]);
+    if(rem.length){
+      lines += '<div style="margin-top:6px;color:var(--muted)">Still to finish'+(IS_OWNER ? ' (send home now and the day finishes at…)' : '')+':</div>'+rem.map(r=>'<div style="display:flex;justify-content:space-between;gap:10px"><span>'+escHtml(r.name)+' <span style="color:var(--muted)">until '+ft(r.end)+' · '+r.hoursLeft+'h left</span></span>'+(IS_OWNER && r.pctIfHome!=null ? '<span>saves '+m(r.saves)+' → <b style="color:'+tcol(r.pctIfHome)+'">'+pc(r.pctIfHome)+'</b></span>' : '')+'</div>').join('');
+    }
+    todayHtml = '<div style="margin:0 0 12px;padding:10px 12px;border-radius:10px;background:var(--card);line-height:1.6;font-size:14px"><div style="font-weight:700;margin-bottom:2px">Today · if the roster stays the same</div>'+lines+'</div>';
+  }
+  el.innerHTML = top + todayHtml + html;
   const rb = document.getElementById('rosterRefresh'); if(rb) rb.onclick = ()=>{ rb.textContent = 'Checking…'; loadRoster(true); };
   clearTimeout(ROSTER_TIMER); ROSTER_TIMER = setTimeout(()=>{ const a = document.querySelector('.tab.active'); if(a && a.dataset.tab==='roster' && !document.hidden) loadRoster(); }, 60000);
   el.querySelectorAll('.rrow').forEach(r=>{ r.onclick = ()=>{ const b = document.getElementById('rwho-'+r.dataset.i); b.style.display = b.style.display==='block' ? 'none' : 'block'; }; });
