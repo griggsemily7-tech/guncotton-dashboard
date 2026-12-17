@@ -2709,7 +2709,7 @@ async function runPeopleReminders(env, opts) {
   if (!emailMethod(env)) return { ok: false, error: 'No email sending is set up' };
   const results = [];
   for (const venue of ['guncotton', 'doughgirlz']) {
-    const x = due[venue]; if (!x.reviews.length && !x.birthdays.length) continue;
+    const x = due[venue], nothing = !x.reviews.length && !x.birthdays.length;   // nothing due: still send a short all-clear, so you know it's working
     const envTo = venue === 'guncotton' ? env.GC_PEOPLE_EMAIL_TO : env.DG_PEOPLE_EMAIL_TO;
     const to = String(opts.test ? env.REPORT_EMAIL_TO : (envTo || env.REPORT_EMAIL_TO) || '').split(/[,;\s]+/).filter(Boolean); if (!to.length) { results.push({ venue, ok: false, error: 'no recipients' }); continue; }
     const when = (d) => d === 0 ? 'today' : d === 1 ? 'tomorrow' : 'in ' + d + ' days';
@@ -2729,6 +2729,14 @@ async function runPeopleReminders(env, opts) {
           '<span style="color:#059669">' + pts.good.length + ' good point' + (pts.good.length === 1 ? '' : 's') + '</span> · <span style="color:#d97706">' + pts.talk.length + ' thing' + (pts.talk.length === 1 ? '' : 's') + ' to talk about</span> · typically clocks in ' + rEsc(inWord(s.medianIn)) + '.<br><span style="color:#6b7280">Attached: your prep notes, and a staff copy to print and go through with ' + rEsc(it.p.first) + '.</span></div>';
       }
     }
+    if (nothing) {
+      const next = upcoming.filter((u) => u.venue === venue && u.inDays >= 0);
+      const nextR = next.find((u) => u.type === 'review'), nextB = next.find((u) => u.type === 'birthday');
+      html += '<div style="border:1px solid #d1fae5;background:#ecfdf5;border-radius:8px;padding:12px 14px;margin:8px 0"><b>All clear:</b> no performance reviews or birthdays to remind you about today.</div>' +
+        '<div style="color:#4b5563;margin-top:10px">Coming up next:<ul style="margin:4px 0 0 18px;padding:0">' +
+        '<li>' + (nextR ? 'Review: <b>' + rEsc(nextR.name) + '</b>, ' + rEsc(pDate(nextR.date, true)) + ' (' + when(nextR.inDays) + ')' : 'No reviews in the next month') + '</li>' +
+        '<li>' + (nextB ? 'Birthday: <b>' + rEsc(nextB.name) + '</b> turns ' + nextB.turning + ', ' + rEsc(pDate(nextB.date, true)) + ' (' + when(nextB.inDays) + ')' : 'No birthdays in the next month') + '</li></ul></div>';
+    }
     if (x.birthdays.length) {
       html += '<h3 style="margin:18px 0 6px">Birthdays coming up</h3>';
       x.birthdays.sort((a, b) => a.d - b.d).forEach((it) => {
@@ -2739,7 +2747,7 @@ async function runPeopleReminders(env, opts) {
     }
     html += '<p style="color:#9ca3af;font-size:12px;margin-top:18px">Sent automatically by the Gun Cotton dashboard from Roubler. Reviews are every ' + REVIEW_EVERY_MONTHS + ' months from each person\'s start date in Roubler.' + (envTo ? '' : ' (Sent to the weekly report address because ' + (venue === 'guncotton' ? 'GC' : 'DG') + '_PEOPLE_EMAIL_TO isn\'t set yet.)') + '</p></div>';
     const bits = []; if (x.reviews.length) bits.push(x.reviews.length + ' review' + (x.reviews.length === 1 ? '' : 's')); if (x.birthdays.length) bits.push(x.birthdays.length + ' birthday' + (x.birthdays.length === 1 ? '' : 's'));
-    const subject = (opts.test ? '[TEST] ' : '') + P_VENUE_LABEL[venue] + ' · ' + bits.join(' & ') + ' coming up';
+    const subject = (opts.test ? '[TEST] ' : '') + P_VENUE_LABEL[venue] + ' · ' + (nothing ? 'no staff reminders today' : bits.join(' & ') + ' coming up');
     const sent = await sendEmailNow(env, { to, subject, html, attachments });
     if (sent.ok && !opts.test) { for (const it of [...x.reviews, ...x.birthdays]) for (const k of it.keys) await env.TOKENS.put(k, today, { expirationTtl: 60 * 86400 }); }
     results.push({ venue, to, subject, ok: sent.ok, error: sent.error || null, reviews: x.reviews.map((i) => i.p.name), birthdays: x.birthdays.map((i) => i.p.name) });
@@ -2761,7 +2769,9 @@ export default {
   async scheduled(event, env, ctx) {
     // The daily staff reminders run on their own schedule (see [triggers] in wrangler.toml); everything else is the weekly report.
     if (event && event.cron === PEOPLE_CRON) {
-      ctx.waitUntil(runPeopleReminders(env).then((r) => env.TOKENS.put('people:last', JSON.stringify({ at: new Date().toISOString(), ...r }))).catch((e) => env.TOKENS.put('people:last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: String(e && e.message || e).slice(0, 300) }))));
+      const failMail = (msg) => { const to = String(env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean); return (emailMethod(env) && to.length) ? sendEmailNow(env, { to, subject: 'Staff reminders did not run today', html: '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px">The daily staff reminders (reviews and birthdays) could not run this morning.<br><br>Reason: ' + rEsc(msg) + '<br><br>This is usually the Roubler connection. If the wages on the dashboard have also stopped updating, Roubler needs reconnecting.</div>', attachments: [] }).catch(() => {}) : Promise.resolve(); };
+      ctx.waitUntil(runPeopleReminders(env).then(async (r) => { await env.TOKENS.put('people:last', JSON.stringify({ at: new Date().toISOString(), ...r })); if (!r.ok) await failMail((r.error || (r.sent || []).filter((x) => !x.ok).map((x) => x.venue + ': ' + x.error).join('; ') || 'unknown').slice(0, 300)); })
+        .catch(async (e) => { const msg = String(e && e.message || e).slice(0, 300); await env.TOKENS.put('people:last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: msg })); await failMail(msg); }));
       return;
     }
     ctx.waitUntil(sendWeeklyReport(env, null).then((r) => env.TOKENS.put('report:last', JSON.stringify({ at: new Date().toISOString(), ...r }))).catch((e) => env.TOKENS.put('report:last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: String(e && e.message || e).slice(0, 300) }))));
