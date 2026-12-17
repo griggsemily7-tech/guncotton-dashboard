@@ -3002,7 +3002,7 @@ const ORDER_SEED = [
   ['Takeaway & paper', ['Detpak paper bags', 'Kraft paper bags, medium, twisted handle', 'Snack boxes (Future Friendly, regular)', 'Burger boxes (Future Friendly)', 'Luncheon napkins (1 ply, quarter fold)', 'Kraft slimline hand towels', 'Till rolls (Paper Master TRR80P)']]
 ];
 // Suppliers and who supplies what (from Emily, Dec 2026). Restoke suppliers are emailed directly from the ordering page.
-const ORDER_SEED_VER = 6;
+const ORDER_SEED_VER = 7;
 // Not ordered from this page: chai dust comes from the cafe; Lactalis milk is a standing order that isn't adjusted.
 const ORDER_REMOVED_ITEMS = ['the-fresh-chai-co-chai-dust', 'full-cream-milk', 'equal', 'wooden-spoons-16cm', 'wooden-forks-16cm', 'wooden-knives-16cm'], ORDER_REMOVED_SUPPLIERS = ['lactalis'];
 const ORDER_SEED_SUPPLIERS = [
@@ -3034,7 +3034,7 @@ const orderSeedUnit = (id, cat) => ORDER_SEED_ITEM_UNITS[id] || ORDER_SEED_UNITS
 const orderSeedSupplier = (s) => ({ id: s.id, name: s.name, how: s.how, email: s.email || '', phone: s.phone || '', url: s.url || '', contact: s.contact || '', account: s.account || '', days: s.days || '', live: false });
 const orderId = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
 function orderDefaultConfig() {
-  const items = []; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => items.push({ id: orderId(n), name: n, cat, unit: orderSeedUnit(orderId(n), cat), par: null, supplier: ORDER_SEED_MAP[orderId(n)] || '' })));
+  const items = []; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => items.push({ id: orderId(n), name: n, cat, unit: orderSeedUnit(orderId(n), cat), orderUnit: cat === 'Cold drinks (fridge)' ? 'cartons' : '', pack: null, par: null, supplier: ORDER_SEED_MAP[orderId(n)] || '' })));
   return { items, suppliers: ORDER_SEED_SUPPLIERS.map(orderSeedSupplier), notify: '', updated: null, seedVer: ORDER_SEED_VER };
 }
 async function getOrderConfig(env) {
@@ -3060,6 +3060,7 @@ async function getOrderConfig(env) {
     const seedCat = {}; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => { seedCat[orderId(n)] = cat; }));
     c.items.forEach((it) => { if (!it.unit) it.unit = orderSeedUnit(it.id, seedCat[it.id] || it.cat); });
     if ((c.seedVer || 0) < 6) c.items.forEach((it) => { if (it.id === 'sponges' && it.unit === 'packs') it.unit = 'each'; });   // sponges are counted one by one
+    if ((c.seedVer || 0) < 7) c.items.forEach((it) => { if (seedCat[it.id] === 'Cold drinks (fridge)' && !it.orderUnit) it.orderUnit = 'cartons'; });   // drinks: count bottles, order cartons
     c.seedVer = ORDER_SEED_VER; await env.TOKENS.put('order:config', JSON.stringify(c));
   }
   return c;
@@ -3079,6 +3080,8 @@ const orderStr = (v, n) => String(v == null ? '' : v).replace(/[\x00-\x1F]/g, ' 
 
 // Learns how fast each item is used from the shelf counts: stock after the last delivery (count + what was ordered) minus the next count.
 // Keep (when none is set) = usage per day × the usual days between orders × 1.25 (a little buffer).
+// What an order line is in: "cartons of 24" when the item is counted in singles but ordered by the carton, otherwise its count unit.
+const orderUnitOf = (it, qty) => { const u = it.pack > 0 ? (it.orderUnit || 'cartons') : (it.unit || ''), one = qty === 1 && /^[a-z]+s$/i.test(u) ? u.slice(0, -1) : u; return it.pack > 0 ? one + ' of ' + it.pack : one; };
 async function orderLearned(env) {
   let keys = []; try { const l = await env.TOKENS.list({ prefix: 'order:hist:', limit: 1000 }); keys = (l.keys || []).map((k) => k.name).sort().slice(-12); } catch (e) { return {}; }
   if (keys.length < 2) return {};
@@ -3088,7 +3091,7 @@ async function orderLearned(env) {
   const rates = {};
   for (let i = 1; i < recs.length; i++) {
     const a = recs[i - 1], b = recs[i], days = (Date.parse(b.at) - Date.parse(a.at)) / 86400000; if (days < 0.5) continue;
-    const ordered = {}; (a.lines || []).forEach((l) => { ordered[l.id] = (ordered[l.id] || 0) + (l.qty || 0); });
+    const ordered = {}; (a.lines || []).forEach((l) => { ordered[l.id] = (ordered[l.id] || 0) + (l.qty || 0) * (l.pack || 1); });   // in counted units (cartons × bottles each)
     Object.keys(b.counts || {}).forEach((id) => { const was = a.counts && a.counts[id]; if (was == null) return; const used = was + (ordered[id] || 0) - b.counts[id]; if (used >= 0) (rates[id] = rates[id] || []).push(used / days); });
   }
   const out = {};
@@ -3107,7 +3110,7 @@ async function sendOrder(env, body) {
   const groups = {}; lines.forEach((l) => { const k = sup[l.it.supplier] ? l.it.supplier : ''; (groups[k] = groups[k] || []).push(l); });
   const today = toBrisbane(new Date()).dateStr, when = new Date(today + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
   const copyTo = String(cfg.notify || env.DG_PEOPLE_EMAIL_TO || env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean);
-  const table = (ls) => '<table style="border-collapse:collapse;font-size:14px">' + ls.map((l) => '<tr><td style="padding:4px 14px 4px 0;border-bottom:1px solid #eee">' + rEsc(l.it.name) + '</td><td style="padding:4px 0;border-bottom:1px solid #eee"><b>' + l.qty + '</b> ' + rEsc(l.it.unit || '') + '</td></tr>').join('') + '</table>';
+  const table = (ls) => '<table style="border-collapse:collapse;font-size:14px">' + ls.map((l) => '<tr><td style="padding:4px 14px 4px 0;border-bottom:1px solid #eee">' + rEsc(l.it.name) + '</td><td style="padding:4px 0;border-bottom:1px solid #eee"><b>' + l.qty + '</b> ' + rEsc(orderUnitOf(l.it, l.qty)) + '</td></tr>').join('') + '</table>';
   const results = [], manual = [];
   let ownerHtml = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937;max-width:640px"><h2 style="margin:0">Doughgirlz order · ' + rEsc(when) + '</h2><p style="color:#6b7280;margin-top:4px">Counted and sent by <b>' + rEsc(by) + '</b>' + (note ? '<br>Note: ' + rEsc(note) : '') + '</p>';
   for (const k of Object.keys(groups).sort((a, b) => (a === '') - (b === ''))) {
@@ -3118,15 +3121,15 @@ async function sendOrder(env, body) {
       const r = await sendEmailNow(env, { to: String(s.email).split(/[,;\s]+/).filter(Boolean), subject: 'Order from Doughgirlz Bakehouse · ' + when, html, attachments: [] });
       status = r.ok ? 'Emailed to ' + s.email : 'Email to ' + s.email + ' FAILED (' + (r.error || '') + '), please order manually';
       results.push({ supplier: s.name, ok: r.ok, status });
-    } else if (s && s.how === 'phone') { status = 'Phone order: ' + (s.phone || 'no number saved'); manual.push({ supplier: s.name, how: status, lines: ls.map((l) => [l.qty, l.it.unit, l.it.name].filter(Boolean).join(' ')) }); }
-    else if (s && s.how === 'website') { status = 'Order on their website' + (s.url ? ': ' + s.url : ''); manual.push({ supplier: s.name, how: status, url: s.url || null, lines: ls.map((l) => [l.qty, l.it.unit, l.it.name].filter(Boolean).join(' ')) }); }
+    } else if (s && s.how === 'phone') { status = 'Phone order: ' + (s.phone || 'no number saved'); manual.push({ supplier: s.name, how: status, lines: ls.map((l) => [l.qty, orderUnitOf(l.it, l.qty), l.it.name].filter(Boolean).join(' ')) }); }
+    else if (s && s.how === 'website') { status = 'Order on their website' + (s.url ? ': ' + s.url : ''); manual.push({ supplier: s.name, how: status, url: s.url || null, lines: ls.map((l) => [l.qty, orderUnitOf(l.it, l.qty), l.it.name].filter(Boolean).join(' ')) }); }
     else status = s ? (s.how === 'email' && !s.live ? 'Not sent to ' + s.name + ' yet: "send straight to supplier" is off in setup. Please order these' : 'Please order these') : 'No supplier set for these items yet. Please order them';
     ownerHtml += '<h3 style="margin:18px 0 4px">' + rEsc(s ? s.name : 'No supplier set') + '</h3><div style="color:' + (/FAILED|Please|No supplier|Not sent/.test(status) ? '#b45309' : '#059669') + ';font-size:13px;margin-bottom:4px">' + rEsc(status) + (s && s.days ? ' · order days: ' + rEsc(s.days) : '') + '</div>' + table(ls);
   }
   ownerHtml += '<p style="color:#9ca3af;font-size:12px;margin-top:18px">Sent from the Doughgirlz ordering page. Change items, par levels and suppliers at ' + rEsc((env.PUBLIC_URL || '') + '/order/setup') + '</p></div>';
   let ownerSent = null;
   if (copyTo.length && emailMethod(env)) ownerSent = await sendEmailNow(env, { to: copyTo, subject: 'Doughgirlz order · ' + lines.length + ' items · ' + by, html: ownerHtml, attachments: [] });
-  const rec = { at: new Date().toISOString(), date: today, by, note, lines: lines.map((l) => ({ id: l.it.id, qty: l.qty, onHand: l.onHand })), counts };
+  const rec = { at: new Date().toISOString(), date: today, by, note, lines: lines.map((l) => ({ id: l.it.id, qty: l.qty, onHand: l.onHand, pack: l.it.pack > 0 ? l.it.pack : 1 })), counts };
   await env.TOKENS.put('order:last', JSON.stringify(rec));
   await env.TOKENS.put('order:hist:' + rec.at, JSON.stringify(rec), { expirationTtl: 366 * 86400 });
   return { ok: true, items: lines.length, emailed: results, manual, copySentTo: ownerSent && ownerSent.ok ? copyTo : [], copyError: ownerSent && !ownerSent.ok ? ownerSent.error : null };
@@ -3160,15 +3163,16 @@ const ORDER_STAFF_JS = String.raw`
 var C=null,last=null,st={},L={};function keepOf(it){return it.par!=null?it.par:(L[it.id]?L[it.id].keep:null)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function ls(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
-function sug(it,on){var k=keepOf(it);if(k==null||on===''||on==null||isNaN(on))return '';var n=Math.ceil(k-on);return n>0?n:0}
+function ou(it,q){var u=it.pack>0?(it.orderUnit||'cartons'):(it.unit||'');if(q==1&&/^[a-z]+s$/i.test(u))u=u.slice(0,-1);return it.pack>0?u+' of '+it.pack:u}
+function sug(it,on){var k=keepOf(it);if(k==null||on===''||on==null||isNaN(on))return '';var n=it.pack>0?Math.ceil((k-on)/it.pack):Math.ceil(k-on);return n>0?n:0}
 function supName(id){var s=(C.suppliers||[]).filter(function(x){return x.id===id})[0];return s?s.name:''}
 function render(){
   var q=document.getElementById('q').value.toLowerCase(),cats={},order=[];
   C.items.forEach(function(it){if(q&&it.name.toLowerCase().indexOf(q)<0)return;if(!cats[it.cat]){cats[it.cat]=[];order.push(it.cat)}cats[it.cat].push(it)});
   var h='';order.forEach(function(c){h+='<div class="cat">'+esc(c)+'</div><div class="card">';cats[c].forEach(function(it){var s=st[it.id]||{},lo=last&&last.qty[it.id];
-    h+='<div class="it"><div class="nm"><b>'+esc(it.name)+'</b>'+(it.unit?'<div style="color:#111827;font-size:13px">Count in <b style="font-size:13px;font-weight:700">'+esc(it.unit)+'</b></div>':'')+'<div>'+[it.par!=null?'Keep '+it.par+(it.unit?' '+esc(it.unit):''):(L[it.id]?'Keep ~'+L[it.id].keep+(it.unit?' '+esc(it.unit):'')+' (learned)':''),esc(supName(it.supplier)),lo?'last ordered '+lo+' on '+esc(last.date):''].filter(Boolean).join(' · ')+'</div></div>'+
+    h+='<div class="it"><div class="nm"><b>'+esc(it.name)+'</b>'+(it.unit?'<div style="color:#111827;font-size:13px">Count in <b style="font-size:13px;font-weight:700">'+esc(it.unit)+'</b>'+(it.pack>0?' · order in <b style="font-size:13px;font-weight:700">'+esc(ou(it))+'</b>':'')+'</div>':'')+'<div>'+[it.par!=null?'Keep '+it.par+(it.unit?' '+esc(it.unit):''):(L[it.id]?'Keep ~'+L[it.id].keep+(it.unit?' '+esc(it.unit):'')+' (learned)':''),esc(supName(it.supplier)),lo?'last ordered '+lo+' on '+esc(last.date):''].filter(Boolean).join(' · ')+'</div></div>'+
     '<div class="box"><label>Count</label><input class="n" inputmode="decimal" data-id="'+it.id+'" data-k="on" value="'+(s.on!=null?esc(s.on):'')+'"></div>'+
-    '<div class="box"><label>Order</label><input class="n o'+(s.qty>0?' hit':'')+'" inputmode="decimal" data-id="'+it.id+'" data-k="qty" value="'+(s.qty!=null&&s.qty!==''?esc(s.qty):'')+'"></div></div>'});h+='</div>'});
+    '<div class="box"><label>'+(it.pack>0?'Order '+esc(it.orderUnit||'cartons'):'Order')+'</label><input class="n o'+(s.qty>0?' hit':'')+'" inputmode="decimal" data-id="'+it.id+'" data-k="qty" value="'+(s.qty!=null&&s.qty!==''?esc(s.qty):'')+'"></div></div>'});h+='</div>'});
   document.getElementById('list').innerHTML=h||'<p class="muted">No items match.</p>';count()}
 function count(){var n=0;for(var k in st)if(parseFloat(st[k].qty)>0)n++;document.getElementById('cnt').textContent=n+(n===1?' item':' items')+' to order'}
 document.addEventListener('input',function(e){var t=e.target,id=t.getAttribute('data-id');if(!id)return;var it=C.items.filter(function(x){return x.id===id})[0],s=st[id]||(st[id]={});
@@ -3179,7 +3183,7 @@ document.getElementById('q').addEventListener('input',render);
 document.getElementById('who').addEventListener('change',function(){ls('dgwho',this.value)});
 document.getElementById('rev').onclick=function(){
   var who=document.getElementById('who').value.trim();if(!who){alert('Please put your name in first.');document.getElementById('who').focus();return}
-  var g={},n=0;C.items.forEach(function(it){var s=st[it.id];if(s&&parseFloat(s.qty)>0){var sp=(C.suppliers||[]).filter(function(x){return x.id===it.supplier})[0],k=sp?sp.name+(sp.days?' · '+sp.days:''):'No supplier set';(g[k]=g[k]||[]).push(it.name+': <b>'+esc(s.qty)+'</b> '+esc(it.unit||''));n++}});
+  var g={},n=0;C.items.forEach(function(it){var s=st[it.id];if(s&&parseFloat(s.qty)>0){var sp=(C.suppliers||[]).filter(function(x){return x.id===it.supplier})[0],k=sp?sp.name+(sp.days?' · '+sp.days:''):'No supplier set';(g[k]=g[k]||[]).push(it.name+': <b>'+esc(s.qty)+'</b> '+esc(ou(it,parseFloat(s.qty))));n++}});
   if(!n){alert('Nothing to order yet: put a number in at least one Order box.');return}
   var h='<h2 style="margin:0 0 6px">Check the order</h2><p class="muted">'+n+' items. Make sure the numbers are right before sending.</p>';
   Object.keys(g).sort().forEach(function(k){h+='<div class="cat">'+esc(k)+'</div><div class="card" style="padding:8px 12px">'+g[k].map(function(x){return '<div style="padding:4px 0">'+x+'</div>'}).join('')+'</div>'});
@@ -3211,7 +3215,7 @@ function orderSetupPage() {
   '<p class="muted" style="margin:8px 0 0">Staff open <b id="link"></b>, type the PIN once, and the page remembers it on that phone or iPad. The PIN only opens ordering, not the dashboard. Changing it signs everyone out of ordering.</p>' +
   '<div style="margin-top:10px">Copy of every order goes to: <input class="t" id="notify" placeholder="email(s), comma separated" style="max-width:420px"></div></div>' +
   '<h3>Suppliers</h3><p class="muted">Leave "Send straight to supplier" off until you\'ve checked a test order. While it\'s off, orders only come to you.</p><div style="overflow:auto"><table id="sup"></table></div><button class="g" id="addSup" style="margin-top:6px">+ Add supplier</button>' +
-  '<h3>Items</h3><p class="muted"><b>Unit</b> = what you order and count in (e.g. box of 1000, 2L bottle, carton of 6). <b>Keep</b> = how many you want on the shelf after a delivery; the order is Keep minus what\'s on the shelf. Leave it blank and the page learns it from the staff counts (shown in grey as ~number once it has 2+ counts).</p>' +
+  '<h3>Items</h3><p class="muted"><b>Count in</b> = what staff count (e.g. cartons, each, bottles/cans). <b>Order in</b> + <b>How many in one</b> = only for things counted singly but ordered in bulk: e.g. count bottles, order in <i>cartons</i>, <i>24</i> in one, and the page turns 30 bottles short into 2 cartons. Leave them blank to order in the same unit you count. <b>Keep</b> = how many you want (in the Count unit) after a delivery; the order is Keep minus the count. Leave it blank and the page learns it from the staff counts (shown in grey as ~number once it has 2+ counts).</p>' +
   '<input class="t" id="q" placeholder="Search items" style="max-width:300px;margin-bottom:6px"><div style="overflow:auto"><table id="items"></table></div><button class="g" id="addIt" style="margin-top:6px">+ Add item</button>' +
   '<datalist id="cats"></datalist></div><div class="bar"><span id="msg">Not saved yet</span><button class="l" id="save">Save</button></div>' +
   '<script>' + ORDER_SETUP_JS + '</script></body></html>';
@@ -3225,11 +3229,11 @@ function drawSup(){var h='<tr><th>Supplier</th><th>How you order</th><th>Email</
   ['email','phone','url','contact','account','days'].map(function(k){return '<td><input data-s="'+i+'" data-k="'+k+'" value="'+esc(s[k]||'')+'"></td>'}).join('')+'<td style="text-align:center"><input type="checkbox" data-s="'+i+'" data-k="live"'+(s.live?' checked':'')+' style="width:22px;height:22px"></td><td><button class="x" data-dels="'+i+'">×</button></td></tr>'});
   document.getElementById('sup').innerHTML=h;drawItems()}
 function drawItems(){var q=document.getElementById('q').value.toLowerCase(),opts='<option value="">— none yet —</option>'+C.suppliers.map(function(s){return '<option value="'+esc(s.id)+'">'+esc(s.name||'(unnamed)')+'</option>'}).join('');
-  var h='<tr><th style="min-width:220px">Item</th><th>Group</th><th>Unit</th><th style="width:70px">Keep</th><th>Supplier</th><th></th></tr>';
-  C.items.forEach(function(it,i){if(q&&it.name.toLowerCase().indexOf(q)<0)return;h+='<tr><td><input data-i="'+i+'" data-k="name" value="'+esc(it.name)+'"></td><td><input list="cats" data-i="'+i+'" data-k="cat" value="'+esc(it.cat)+'"></td><td><input data-i="'+i+'" data-k="unit" value="'+esc(it.unit||'')+'" placeholder="e.g. box of 50"></td><td><input data-i="'+i+'" data-k="par" inputmode="decimal" value="'+(it.par==null?'':it.par)+'" placeholder="'+(L[it.id]?'~'+L[it.id].keep:'')+'" title="'+(L[it.id]?'Learned from counts: about '+L[it.id].perWeek+' used a week. Leave blank to use the learned amount.':'')+'"></td><td><select data-i="'+i+'" data-k="supplier">'+opts.replace('value="'+esc(it.supplier)+'"','value="'+esc(it.supplier)+'" selected')+'</select></td><td><button class="x" data-deli="'+i+'">×</button></td></tr>'});
+  var h='<tr><th style="min-width:220px">Item</th><th>Group</th><th>Count in</th><th>Order in</th><th style="width:70px">How many in one</th><th style="width:70px">Keep</th><th>Supplier</th><th></th></tr>';
+  C.items.forEach(function(it,i){if(q&&it.name.toLowerCase().indexOf(q)<0)return;h+='<tr><td><input data-i="'+i+'" data-k="name" value="'+esc(it.name)+'"></td><td><input list="cats" data-i="'+i+'" data-k="cat" value="'+esc(it.cat)+'"></td><td><input data-i="'+i+'" data-k="unit" value="'+esc(it.unit||'')+'" placeholder="e.g. cartons"></td><td><input data-i="'+i+'" data-k="orderUnit" value="'+esc(it.orderUnit||'')+'" placeholder="same"></td><td><input data-i="'+i+'" data-k="pack" inputmode="decimal" value="'+(it.pack==null?'':it.pack)+'" placeholder="—"></td><td><input data-i="'+i+'" data-k="par" inputmode="decimal" value="'+(it.par==null?'':it.par)+'" placeholder="'+(L[it.id]?'~'+L[it.id].keep:'')+'" title="'+(L[it.id]?'Learned from counts: about '+L[it.id].perWeek+' used a week. Leave blank to use the learned amount.':'')+'"></td><td><select data-i="'+i+'" data-k="supplier">'+opts.replace('value="'+esc(it.supplier)+'"','value="'+esc(it.supplier)+'" selected')+'</select></td><td><button class="x" data-deli="'+i+'">×</button></td></tr>'});
   document.getElementById('items').innerHTML=h;var cs={};C.items.forEach(function(it){cs[it.cat]=1});document.getElementById('cats').innerHTML=Object.keys(cs).map(function(c){return '<option value="'+esc(c)+'">'}).join('')}
 document.addEventListener('input',function(e){var t=e.target,k=t.getAttribute('data-k');if(!k)return;var v=t.type==='checkbox'?t.checked:t.value;
-  if(t.hasAttribute('data-s')){C.suppliers[+t.getAttribute('data-s')][k]=v;if(k==='name')drawItems()}else if(t.hasAttribute('data-i')){var it=C.items[+t.getAttribute('data-i')];it[k]=k==='par'?(v===''?null:parseFloat(v)):v}dirty()});
+  if(t.hasAttribute('data-s')){C.suppliers[+t.getAttribute('data-s')][k]=v;if(k==='name')drawItems()}else if(t.hasAttribute('data-i')){var it=C.items[+t.getAttribute('data-i')];it[k]=(k==='par'||k==='pack')?(v===''?null:parseFloat(v)):v}dirty()});
 document.addEventListener('change',function(e){var t=e.target;if(t.type==='checkbox'&&t.hasAttribute('data-s')){C.suppliers[+t.getAttribute('data-s')].live=t.checked;dirty()}if(t.tagName==='SELECT'){var k=t.getAttribute('data-k');if(t.hasAttribute('data-s'))C.suppliers[+t.getAttribute('data-s')][k]=t.value;else if(t.hasAttribute('data-i'))C.items[+t.getAttribute('data-i')][k]=t.value;dirty()}});
 document.addEventListener('click',function(e){var t=e.target;if(t.hasAttribute('data-dels')){var s=C.suppliers[+t.getAttribute('data-dels')];if(!confirm('Remove supplier '+(s.name||'')+'?'))return;C.items.forEach(function(it){if(it.supplier===s.id)it.supplier=''});C.suppliers.splice(+t.getAttribute('data-dels'),1);drawSup();dirty()}
   if(t.hasAttribute('data-deli')){var it=C.items[+t.getAttribute('data-deli')];if(!confirm('Remove '+it.name+'?'))return;C.items.splice(+t.getAttribute('data-deli'),1);drawItems();dirty()}});
@@ -3254,7 +3258,7 @@ function cleanOrderConfig(b) {
   const items = (Array.isArray(b.items) ? b.items : []).slice(0, 400).map((it) => {
     const name = orderStr(it.name, 100); if (!name) return null;
     let id = /^[a-z0-9-]{1,48}$/.test(it.id || '') ? it.id : orderId(name); while (seen.has(id)) id = id.slice(0, 44) + '-' + Math.random().toString(36).slice(2, 5); seen.add(id);
-    return { id, name, cat: orderStr(it.cat, 50) || 'Other', unit: orderStr(it.unit, 40), par: orderNum(it.par), supplier: supIds.has(it.supplier) ? it.supplier : '' };
+    return { id, name, cat: orderStr(it.cat, 50) || 'Other', unit: orderStr(it.unit, 40), orderUnit: orderStr(it.orderUnit, 30), pack: orderNum(it.pack) > 0 ? orderNum(it.pack) : null, par: orderNum(it.par), supplier: supIds.has(it.supplier) ? it.supplier : '' };
   }).filter(Boolean);
   return { items, suppliers: sups, notify: orderStr(b.notify, 300), updated: new Date().toISOString(), seedVer: ORDER_SEED_VER };
 }
