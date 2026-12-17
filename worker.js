@@ -2994,36 +2994,36 @@ async function sendRetailReport(env, monday, opts) {
    Config in KV 'order:config'; last order in 'order:last'; history in 'order:hist:<time>' (kept a year). */
 const ORDER_SEED = [
   ['Cleaning & hygiene', ['Blue cloths', 'Pink cloths', 'Sponges', 'Bin bags', 'Tiny bin bags', 'Non-rinse sanitiser', 'Floor cleaner', 'Sanitiser and disinfectant', 'Descaler', 'Cater Clean kitchen degreaser', 'Automatic machine dishwash', 'Classic lemon dishwashing detergent', 'Advanced multitask degreaser', 'Evo espresso machine cleaner', 'MFC Power Eco', 'Glass cleaner']],
-  ['Tea & chai', ['English breakfast tea', 'Green mint, jasmine and rose tea', 'Peppermint tea', 'Earl grey tea', 'Lemongrass and ginger tea', 'Dandy chai', 'Susie June spiced chai latte', 'The Fresh Chai Co chai dust']],
+  ['Tea & chai', ['English breakfast tea', 'Green mint, jasmine and rose tea', 'Peppermint tea', 'Earl grey tea', 'Lemongrass and ginger tea', 'Dandy chai', 'Susie June spiced chai latte']],
   ['Syrups, sugar & extras', ['Vanilla syrup', 'Caramel syrup', 'Hazelnut syrup', 'Raw sugar', 'Equal', 'Típico pure honey', 'Susie June original drinking chocolate', 'Pascall marshmallows']],
-  ['Milk', ['Full cream milk', 'Alternative Dairy Co almond milk', 'Alternative Dairy Co oat milk', 'Happy Happy Soy Boy', 'Milk Lab lactose free dairy milk', 'Madame Tiger barista tiger nut milk']],
+  ['Milk alternatives', ['Alternative Dairy Co almond milk', 'Alternative Dairy Co oat milk', 'Happy Happy Soy Boy', 'Milk Lab lactose free dairy milk', 'Madame Tiger barista tiger nut milk']],
   ['Cold drinks (fridge)', ['Coke', 'Coke Zero Sugar', 'Cooroy Mountain spring water', 'Cococoast coconut water 550ml', 'Cococoast coconut water 1.25L', 'Lightly sparkling mineral water', 'Wild One organic apple juice']],
   ['Cups, lids & straws', ['BC-6 Gun Cotton 6oz BioCups (230ml)', '8oz hot cups', '12oz hot cups', '80mm hot cup lids (white)', '4oz single wall cups', '12oz cold cups (Betaeco RPET U-shape)', '16oz cold cups', 'Betaeco sipper lids (RPET U-shape)', '4 cup trays', 'Eco straws']],
   ['Takeaway & paper', ['Detpak paper bags', 'Kraft paper bags, medium, twisted handle', 'Snack boxes (Future Friendly, regular)', 'Burger boxes (Future Friendly)', 'Wooden spoons 16cm', 'Wooden forks 16cm', 'Wooden knives 16cm', 'Luncheon napkins (1 ply, quarter fold)', 'Kraft slimline hand towels', 'Till rolls (Paper Master TRR80P)']]
 ];
 // Suppliers and who supplies what (from Emily, Dec 2026). Restoke suppliers are emailed directly from the ordering page.
-const ORDER_SEED_VER = 2;
+const ORDER_SEED_VER = 3;
+// Not ordered from this page: chai dust comes from the cafe; Lactalis milk is a standing order that isn't adjusted.
+const ORDER_REMOVED_ITEMS = ['the-fresh-chai-co-chai-dust', 'full-cream-milk'], ORDER_REMOVED_SUPPLIERS = ['lactalis'];
 const ORDER_SEED_SUPPLIERS = [
   { id: 'kellys', name: "Kelly's", how: 'email', email: 'info@kellysdist.com.au', contact: 'Jason', phone: '0450 700 584' },
   { id: 'sapps', name: 'Sapps', how: 'email', email: 'accounts@sappsnco.com.au', contact: 'Giselle' },
   { id: 'suziejune', name: 'Suzie June', how: 'email', email: 'info@suziejune.com.au' },
   { id: 'littlewilding', name: 'Little Wilding', how: 'email', email: 'hello@littlewildingco.com' },
   { id: 'alchemy', name: 'Alchemy syrups (via Mary)', how: 'email', email: 'mary@guncottoncoffee.com.au', contact: 'Mary' },
-  { id: 'markris', name: 'Markris', how: 'website', url: 'https://markrisfoods.com.au', contact: 'Dean' },
-  { id: 'lactalis', name: 'Lactalis', how: 'website', url: 'https://mylactalis.com.au', account: '9028206', days: 'Sat 10am for Mon · Tue 10am for Wed · Thu 10am for Fri' }
+  { id: 'markris', name: 'Markris', how: 'website', url: 'https://markrisfoods.com.au', contact: 'Dean' }
 ];
 const ORDER_SEED_MAP = (() => {
   const m = {}, set = (sup, names) => names.forEach((n) => { m[n] = sup; });
   set('sapps', ['Blue cloths', 'Pink cloths', 'Sponges', 'Bin bags', 'Tiny bin bags', 'Non-rinse sanitiser', 'Floor cleaner', 'Sanitiser and disinfectant', 'Descaler', 'Cater Clean kitchen degreaser', 'Automatic machine dishwash', 'Classic lemon dishwashing detergent', 'Advanced multitask degreaser', 'Evo espresso machine cleaner', 'MFC Power Eco', 'Glass cleaner',
     'BC-6 Gun Cotton 6oz BioCups (230ml)', '8oz hot cups', '12oz hot cups', '80mm hot cup lids (white)', '4oz single wall cups', '12oz cold cups (Betaeco RPET U-shape)', '16oz cold cups', 'Betaeco sipper lids (RPET U-shape)', '4 cup trays', 'Eco straws',
     'Snack boxes (Future Friendly, regular)', 'Burger boxes (Future Friendly)', 'Wooden spoons 16cm', 'Wooden forks 16cm', 'Wooden knives 16cm']);
-  set('littlewilding', ['English breakfast tea', 'Green mint, jasmine and rose tea', 'Peppermint tea', 'Earl grey tea', 'Lemongrass and ginger tea', 'Dandy chai', 'The Fresh Chai Co chai dust']);
+  set('littlewilding', ['English breakfast tea', 'Green mint, jasmine and rose tea', 'Peppermint tea', 'Earl grey tea', 'Lemongrass and ginger tea', 'Dandy chai']);
   set('suziejune', ['Susie June spiced chai latte', 'Susie June original drinking chocolate']);
   set('alchemy', ['Vanilla syrup', 'Caramel syrup', 'Hazelnut syrup']);
   set('markris', ['Raw sugar', 'Equal', 'Típico pure honey', 'Pascall marshmallows', 'Coke', 'Coke Zero Sugar', 'Cooroy Mountain spring water', 'Cococoast coconut water 550ml', 'Cococoast coconut water 1.25L', 'Lightly sparkling mineral water', 'Wild One organic apple juice',
     'Detpak paper bags', 'Kraft paper bags, medium, twisted handle', 'Luncheon napkins (1 ply, quarter fold)', 'Kraft slimline hand towels', 'Till rolls (Paper Master TRR80P)']);
   set('kellys', ['Alternative Dairy Co almond milk', 'Alternative Dairy Co oat milk', 'Happy Happy Soy Boy', 'Milk Lab lactose free dairy milk', 'Madame Tiger barista tiger nut milk']);
-  set('lactalis', ['Full cream milk']);
   const byId = {}; Object.keys(m).forEach((n) => { byId[n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)] = m[n]; }); return byId;
 })();
 const orderSeedSupplier = (s) => ({ id: s.id, name: s.name, how: s.how, email: s.email || '', phone: s.phone || '', url: s.url || '', contact: s.contact || '', account: s.account || '', days: s.days || '', live: false });
@@ -3035,7 +3035,7 @@ function orderDefaultConfig() {
 async function getOrderConfig(env) {
   let c = null; try { c = JSON.parse(await env.TOKENS.get('order:config') || 'null'); } catch (e) {}
   if (!c || !c.items) return orderDefaultConfig();
-  if ((c.seedVer || 1) < ORDER_SEED_VER) {
+  if ((c.seedVer || 1) < 2) {
     // One-off: add the suppliers and who-supplies-what to a setup that was saved before they were known. Nothing already filled in is changed.
     c.suppliers = c.suppliers || [];
     const supByName = {}; c.suppliers.forEach((s) => { supByName[String(s.name).toLowerCase()] = s; });
@@ -3045,7 +3045,13 @@ async function getOrderConfig(env) {
     ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => { const id = orderId(n); if (have.has(id)) return;
       const sib = c.items.find((it) => catOf[it.id] === cat), item = { id, name: n, cat: sib ? sib.cat : cat, unit: '', par: null, supplier: ORDER_SEED_MAP[id] ? idFor[ORDER_SEED_MAP[id]] : '' };
       const at = sib ? c.items.indexOf(sib) : c.items.length; c.items.splice(at, 0, item); }));
-    c.seedVer = ORDER_SEED_VER; await env.TOKENS.put('order:config', JSON.stringify(c));
+    c.seedVer = 2;
+  }
+  if (c.seedVer < 3) {
+    // Take off what isn't ordered here (chai dust from the cafe; Lactalis standing order). Anything else stays as it was.
+    c.items = c.items.filter((it) => !ORDER_REMOVED_ITEMS.includes(it.id));
+    c.suppliers = (c.suppliers || []).filter((s) => !(ORDER_REMOVED_SUPPLIERS.includes(s.id) || /^lactalis$/i.test(s.name || '')) || c.items.some((it) => it.supplier === s.id));
+    c.seedVer = 3; await env.TOKENS.put('order:config', JSON.stringify(c));
   }
   return c;
 }
