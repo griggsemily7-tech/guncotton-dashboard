@@ -902,6 +902,28 @@ const DG_GOALS = {
 // Mon–Fri numbers once you know your target (0 = no goal yet, sales still show).
 const DONUT_GOALS = { weekdaysFrom: '2026-11-11', perDay: [60, 60, 75, 60, 70, 200, 200] };  //  Mon … Sun (weekday numbers are a starting estimate: weekend donuts-per-dollar × each weekday's usual sales)
 const DONUT_FALLBACK_PRICE = 4.5;   // only used to put a dollar value on the goal before any donuts have sold
+// Gun Cotton goals: 4 groups, set about 5% above the real daily averages since the new till started (17 Nov 2026).
+const GC_GOALS = {
+  from: '2026-11-17',
+  prices: { 'Kitchen food': 23.5, 'Hot coffee': 6.65, 'Cold drinks': 10, 'Retail coffee': 47 },
+  //                    Mon  Tue  Wed  Thu  Fri  Sat  Sun
+  items: {
+    'Kitchen food': [  215, 185, 215, 210, 225, 465, 480],
+    'Hot coffee':   [  255, 200, 275, 275, 260, 335, 305],
+    'Cold drinks':  [  165, 130, 145, 145, 160, 285, 305],
+    'Retail coffee':[   19,  14,  14,  16,  14,  21,  20]
+  },
+  other: [450, 450, 480, 400, 420, 480, 400]   // $ a day for everything else (cabinet sweets, gift cards, merchandise…) so the total compares fairly
+};
+function gcGoalKey(name){
+  const n = String(name);
+  if(/sweets?\s*\(/i.test(n)) return null;
+  if(/retail\s*coffee|coffee\s*beans?/i.test(n)) return 'Retail coffee';
+  if(/cold|bottled|juice|shake|smoothie(?!\s*bowl)|signature|iced|soft\s*drink|sparkling/i.test(n)) return 'Cold drinks';
+  if(/hot\s*(coffee|drinks?)|^coffee$|\btea|chai|hot\s*choc|beverage/i.test(n)) return 'Hot coffee';
+  if(/kitchen|kids?\s*food|^food$|breakfast|lunch|dinner|all\s*day|special|^sides?$|focaccia|smoothie\s*bowl|open\s*food|cookie|donut|toastie|bakery/i.test(n)) return 'Kitchen food';
+  return null;
+}
 const donutGoalFor = (dateStr, w)=> (w < 5 && dateStr < DONUT_GOALS.weekdaysFrom) ? 0 : DONUT_GOALS.perDay[w];
 const goalNorm = (s)=> String(s).toLowerCase().replace(/[^a-z]/g,'').replace(/s$/,'');
 const GOAL_BY_NORM = {}; Object.keys(DG_GOALS.items).forEach(k=>{ GOAL_BY_NORM[goalNorm(k)] = k; });
@@ -918,12 +940,12 @@ function goalColour(ratio){ if(ratio==null) return 'var(--muted)'; return ratio>
 
 // How far through today's trading we are, using last week's same day as the shape of the day
 // (share of its sales done by this time). Falls back to an even 6am–3pm spread if there's no data.
-async function todayPace(){
+async function todayPace(venue){
   const now = new Date();
   const hrNow = now.getHours() + now.getMinutes()/60;
   try{
     const lw = new Date(now); lw.setDate(lw.getDate()-7);
-    const res = await fetch('/api/pos-hours?venue=doughgirlz&date='+fmtD(lw), {cache:'no-store'});
+    const res = await fetch('/api/pos-hours?venue='+(venue||'doughgirlz')+'&date='+fmtD(lw), {cache:'no-store'});
     const data = await res.json();
     let total = 0, done = 0;
     (data.hours||[]).forEach(h=>{
@@ -938,14 +960,16 @@ async function todayPace(){
 
 async function fetchGoals(r, myGen, silent, period){
   const sec = document.getElementById('goalsSection'), el = document.getElementById('goals');
-  if(currentVenue!=='doughgirlz' || period==='fy' || period==='lastfy'){ sec.style.display='none'; return; }
+  if(currentVenue==='roastery' || period==='fy' || period==='lastfy'){ sec.style.display='none'; return; }
+  const isGC = currentVenue==='guncotton';
+  const G = isGC ? GC_GOALS : DG_GOALS;
   sec.style.display = 'block';
   if(!silent) el.innerHTML = '<span style="color:var(--muted)">Loading…</span>';
   try{
     const todayStr = fmtD(new Date());
     const [res, pace] = await Promise.all([
-      fetch('/api/goal-progress?from='+r.from+'&to='+r.to, {cache:'no-store'}),
-      (r.from<=todayStr && r.to>=todayStr) ? todayPace() : Promise.resolve(1)
+      fetch('/api/goal-progress?venue='+currentVenue+'&from='+r.from+'&to='+r.to, {cache:'no-store'}),
+      (r.from<=todayStr && r.to>=todayStr) ? todayPace(currentVenue) : Promise.resolve(1)
     ]);
     if(myGen !== fetchGen) return;
     const data = await res.json();
@@ -953,24 +977,26 @@ async function fetchGoals(r, myGen, silent, period){
     if(data.error){ el.innerHTML = '<span style="color:var(--muted)">Not available — '+escHtml(data.error)+'</span>'; return; }
     const actualByDate = {}; (data.days||[]).forEach(d=>{ actualByDate[d.date] = d.cats || {}; });
 
-    const rows = {}; Object.keys(DG_GOALS.items).forEach(k=>{ rows[k] = {gross:0, goalGross:0, dueGross:0, count:0}; });
+    const rows = {}; Object.keys(G.items).forEach(k=>{ rows[k] = {gross:0, goalGross:0, dueGross:0, count:0}; });
     let totalGross = 0, goalGross = 0, dueGross = 0;
     const other = {};
     const donut = { goalUnits:0, dueUnits:0, units:0, gross:0 };
     for(let d = r.from; d <= r.to; d = addDays(d,1)){
       const w = weekdayIdx(d);
       const share = d < todayStr ? 1 : d === todayStr ? pace : 0; // how much of this day's goal should be done by now
-      Object.keys(DG_GOALS.items).forEach(k=>{
-        const g = DG_GOALS.items[k][w]*DG_GOALS.prices[k]; // goal in dollars = items × set price
+      const inGoals = !isGC || d >= GC_GOALS.from;   // Gun Cotton goals start on the day the new till did
+      if(inGoals) Object.keys(G.items).forEach(k=>{
+        const g = G.items[k][w]*G.prices[k]; // goal in dollars = items × set price
         rows[k].goalGross += g; rows[k].dueGross += g*share;
         goalGross += g; dueGross += g*share;
       });
-      const dg = donutGoalFor(d, w); donut.goalUnits += dg; donut.dueUnits += dg*share;
+      if(isGC && inGoals){ goalGross += GC_GOALS.other[w]; dueGross += GC_GOALS.other[w]*share; }
+      const dg = isGC ? 0 : donutGoalFor(d, w); donut.goalUnits += dg; donut.dueUnits += dg*share;
       Object.entries(actualByDate[d] || {}).forEach(([name, v])=>{
         totalGross += v.gross || 0;
-        const key = GOAL_BY_NORM[goalNorm(name)] || GOAL_ALIASES[goalNorm(name)];
+        const key = isGC ? gcGoalKey(name) : (GOAL_BY_NORM[goalNorm(name)] || GOAL_ALIASES[goalNorm(name)]);
         if(key){ rows[key].gross += v.gross || 0; rows[key].count += (v.units!=null ? v.units : (v.qty||0)); }   // number sold (boxes counted as the items inside)
-        else if(goalNorm(name)==='donut'){ donut.units += (v.units!=null ? v.units : (v.qty||0)); donut.gross += v.gross || 0; }
+        else if(!isGC && goalNorm(name)==='donut'){ donut.units += (v.units!=null ? v.units : (v.qty||0)); donut.gross += v.gross || 0; }
         else other[name] = (other[name]||0) + (v.gross||0);
       });
     }
@@ -981,7 +1007,7 @@ async function fetchGoals(r, myGen, silent, period){
     const bar = (actual, full, ratio)=> '<div class="gbar"><div style="width:'+(full>0?Math.min(100, actual/full*100):0).toFixed(1)+'%;background:'+goalColour(ratio)+'"></div></div>';
     const inProgress = r.to >= todayStr;
     let html = '';
-    Object.keys(DG_GOALS.items).forEach(k=>{
+    Object.keys(G.items).forEach(k=>{
       const x = rows[k];
       if(x.goalGross===0 && x.gross===0) return; // e.g. donuts on a weekday
       const ratio = x.dueGross > 0 ? x.gross/x.dueGross : (x.gross>0 ? 1 : null);
@@ -998,6 +1024,7 @@ async function fetchGoals(r, myGen, silent, period){
     html += '<div class="grow total"><span>Total gross sales</span><span></span><span style="color:'+goalColour(tRatio)+'">'+pctText(tRatio)+'</span><span>'+money(totalGross)+' <span style="color:var(--muted);font-weight:400">/ '+money(goalGross)+'</span></span></div>'+bar(totalGross, goalGross, tRatio);
     const otherNames = Object.keys(other);
     let notes = '<div class="glegend">Number sold · % of goal · sales / goal for the period, incl. GST (cookies and donuts count the items inside boxes). ';
+    if(isGC) notes += 'Goals are about 5% above your real averages since 17 Nov, set by weekday. Cabinet sweets, gift cards and other small items are in the total but not listed. ';
     notes += inProgress ? 'Colours compare against where you should be <b>by now</b>: ' : 'Colours: ';
     notes += '<b style="color:var(--good)">on goal</b>, <b style="color:var(--warn)">80–99%</b>, <b style="color:var(--bad)">under 80%</b>. Donuts are counted as donuts (boxes broken into the donuts inside), and their dollar goal uses the average price actually sold.</div>';
     // Items with no goal row (Retail, Dog Treats, uncategorised…) are still counted in the Total gross sales row, but no longer listed.
