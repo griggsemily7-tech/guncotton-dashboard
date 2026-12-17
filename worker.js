@@ -2988,6 +2988,203 @@ async function sendRetailReport(env, monday, opts) {
   return { ok: sent.ok, error: sent.error || null, week, to, filename };
 }
 
+/* ================= Doughgirlz ordering: count what's on the shelf → it suggests the order → Send =================
+   /order          staff page (phone/iPad). Opens with the dashboard login OR a separate staff PIN (no access to anything else).
+   /order/setup    owner page: items, units, par levels, suppliers, PIN, who gets a copy.
+   Config in KV 'order:config'; last order in 'order:last'; history in 'order:hist:<time>' (kept a year). */
+const ORDER_SEED = [
+  ['Cleaning & hygiene', ['Blue cloths', 'Pink cloths', 'Sponges', 'Bin bags', 'Tiny bin bags', 'Non-rinse sanitiser', 'Floor cleaner', 'Sanitiser and disinfectant', 'Descaler', 'Cater Clean kitchen degreaser', 'Automatic machine dishwash', 'Classic lemon dishwashing detergent', 'Advanced multitask degreaser', 'Evo espresso machine cleaner', 'MFC Power Eco', 'Glass cleaner']],
+  ['Tea & chai', ['English breakfast tea', 'Green mint, jasmine and rose tea', 'Peppermint tea', 'Earl grey tea', 'Lemongrass and ginger tea', 'Dandy chai', 'Susie June spiced chai latte', 'The Fresh Chai Co chai dust']],
+  ['Syrups, sugar & extras', ['Vanilla syrup', 'Caramel syrup', 'Hazelnut syrup', 'Raw sugar', 'Equal', 'Típico pure honey', 'Susie June original drinking chocolate', 'Pascall marshmallows']],
+  ['Milk alternatives', ['Alternative Dairy Co almond milk', 'Alternative Dairy Co oat milk', 'Happy Happy Soy Boy', 'Milk Lab lactose free dairy milk', 'Madame Tiger barista tiger nut milk']],
+  ['Cold drinks (fridge)', ['Coke', 'Coke Zero Sugar', 'Cooroy Mountain spring water', 'Cococoast coconut water 550ml', 'Cococoast coconut water 1.25L', 'Lightly sparkling mineral water', 'Wild One organic apple juice']],
+  ['Cups, lids & straws', ['BC-6 Gun Cotton 6oz BioCups (230ml)', '8oz hot cups', '12oz hot cups', '80mm hot cup lids (white)', '4oz single wall cups', '12oz cold cups (Betaeco RPET U-shape)', '16oz cold cups', 'Betaeco sipper lids (RPET U-shape)', '4 cup trays', 'Eco straws']],
+  ['Takeaway & paper', ['Detpak paper bags', 'Kraft paper bags, medium, twisted handle', 'Snack boxes (Future Friendly, regular)', 'Burger boxes (Future Friendly)', 'Wooden spoons 16cm', 'Wooden forks 16cm', 'Wooden knives 16cm', 'Luncheon napkins (1 ply, quarter fold)', 'Kraft slimline hand towels', 'Till rolls (Paper Master TRR80P)']]
+];
+const orderId = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
+function orderDefaultConfig() {
+  const items = []; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => items.push({ id: orderId(n), name: n, cat, unit: '', par: null, supplier: '' })));
+  return { items, suppliers: [], notify: '', updated: null };
+}
+async function getOrderConfig(env) {
+  try { const c = JSON.parse(await env.TOKENS.get('order:config') || 'null'); if (c && c.items) return c; } catch (e) {}
+  return orderDefaultConfig();
+}
+// Staff PIN login (separate from the dashboard password; changing the PIN signs everyone out of ordering).
+async function orderPinInfo(env) { try { return JSON.parse(await env.TOKENS.get('order:pin') || 'null'); } catch (e) { return null; } }
+async function makeOrderToken(env, ver) { const p = 'r1.' + Math.floor(Date.now() / 1000) + '.' + ver; return p + '.' + await hmacB64(await getSessionKey(env), p); }
+async function validOrderToken(env, token) {
+  if (!token) return false; const i = token.lastIndexOf('.'); if (i < 0) return false;
+  const p = token.slice(0, i), parts = p.split('.'); if (parts[0] !== 'r1') return false;
+  if (!timingSafeEqual(token.slice(i + 1), await hmacB64(await getSessionKey(env), p))) return false;
+  const pin = await orderPinInfo(env); return !!pin && String(pin.ver) === parts[2] && (Date.now() / 1000 - parseInt(parts[1], 10)) < 180 * 86400;
+}
+const orderCookie = (t, maxAge) => 'vd_order=' + encodeURIComponent(t) + '; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=' + maxAge;
+const orderNum = (v) => { const n = parseFloat(v); return isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null; };
+const orderStr = (v, n) => String(v == null ? '' : v).replace(/[\x00-\x1F]/g, ' ').trim().slice(0, n || 120);
+
+async function sendOrder(env, body) {
+  const cfg = await getOrderConfig(env), byId = {}; cfg.items.forEach((it) => { byId[it.id] = it; });
+  const sup = {}; (cfg.suppliers || []).forEach((s) => { sup[s.id] = s; });
+  const by = orderStr(body.by, 40) || 'Someone', note = orderStr(body.note, 500);
+  const lines = (Array.isArray(body.lines) ? body.lines : []).map((l) => ({ it: byId[l.id], onHand: orderNum(l.onHand), qty: orderNum(l.qty) })).filter((l) => l.it && l.qty > 0);
+  const counts = {}; (Array.isArray(body.lines) ? body.lines : []).forEach((l) => { if (byId[l.id] && orderNum(l.onHand) != null) counts[l.id] = orderNum(l.onHand); });
+  if (!lines.length) return { ok: false, error: 'Nothing to order: put a number in at least one "Order" box.' };
+  const groups = {}; lines.forEach((l) => { const k = sup[l.it.supplier] ? l.it.supplier : ''; (groups[k] = groups[k] || []).push(l); });
+  const today = toBrisbane(new Date()).dateStr, when = new Date(today + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+  const copyTo = String(cfg.notify || env.DG_PEOPLE_EMAIL_TO || env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean);
+  const table = (ls) => '<table style="border-collapse:collapse;font-size:14px">' + ls.map((l) => '<tr><td style="padding:4px 14px 4px 0;border-bottom:1px solid #eee">' + rEsc(l.it.name) + '</td><td style="padding:4px 0;border-bottom:1px solid #eee"><b>' + l.qty + '</b> ' + rEsc(l.it.unit || '') + '</td></tr>').join('') + '</table>';
+  const results = [], manual = [];
+  let ownerHtml = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937;max-width:640px"><h2 style="margin:0">Doughgirlz order · ' + rEsc(when) + '</h2><p style="color:#6b7280;margin-top:4px">Counted and sent by <b>' + rEsc(by) + '</b>' + (note ? '<br>Note: ' + rEsc(note) : '') + '</p>';
+  for (const k of Object.keys(groups).sort((a, b) => (a === '') - (b === ''))) {
+    const s = sup[k], ls = groups[k];
+    let status;
+    if (s && s.how === 'email' && s.email && s.live && emailMethod(env)) {
+      const html = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937">Hi ' + rEsc(s.contact || s.name) + ',<br><br>Please send the following to <b>Doughgirlz Bakehouse</b>' + (s.account ? ' (account ' + rEsc(s.account) + ')' : '') + ':<br><br>' + table(ls) + (note ? '<p>Note: ' + rEsc(note) + '</p>' : '') + '<p>Thank you!<br>Doughgirlz Bakehouse, Gun Cotton Coffee</p></div>';
+      const r = await sendEmailNow(env, { to: String(s.email).split(/[,;\s]+/).filter(Boolean), subject: 'Order from Doughgirlz Bakehouse · ' + when, html, attachments: [] });
+      status = r.ok ? 'Emailed to ' + s.email : 'Email to ' + s.email + ' FAILED (' + (r.error || '') + '), please order manually';
+      results.push({ supplier: s.name, ok: r.ok, status });
+    } else if (s && s.how === 'phone') { status = 'Phone order: ' + (s.phone || 'no number saved'); manual.push({ supplier: s.name, how: status, lines: ls.map((l) => [l.qty, l.it.unit, l.it.name].filter(Boolean).join(' ')) }); }
+    else if (s && s.how === 'website') { status = 'Order on their website' + (s.url ? ': ' + s.url : ''); manual.push({ supplier: s.name, how: status, url: s.url || null, lines: ls.map((l) => [l.qty, l.it.unit, l.it.name].filter(Boolean).join(' ')) }); }
+    else status = s ? (s.how === 'email' && !s.live ? 'Not sent to ' + s.name + ' yet: "send straight to supplier" is off in setup. Please order these' : 'Please order these') : 'No supplier set for these items yet. Please order them';
+    ownerHtml += '<h3 style="margin:18px 0 4px">' + rEsc(s ? s.name : 'No supplier set') + '</h3><div style="color:' + (/FAILED|Please|No supplier|Not sent/.test(status) ? '#b45309' : '#059669') + ';font-size:13px;margin-bottom:4px">' + rEsc(status) + (s && s.days ? ' · order days: ' + rEsc(s.days) : '') + '</div>' + table(ls);
+  }
+  ownerHtml += '<p style="color:#9ca3af;font-size:12px;margin-top:18px">Sent from the Doughgirlz ordering page. Change items, par levels and suppliers at ' + rEsc((env.PUBLIC_URL || '') + '/order/setup') + '</p></div>';
+  let ownerSent = null;
+  if (copyTo.length && emailMethod(env)) ownerSent = await sendEmailNow(env, { to: copyTo, subject: 'Doughgirlz order · ' + lines.length + ' items · ' + by, html: ownerHtml, attachments: [] });
+  const rec = { at: new Date().toISOString(), date: today, by, note, lines: lines.map((l) => ({ id: l.it.id, qty: l.qty, onHand: l.onHand })), counts };
+  await env.TOKENS.put('order:last', JSON.stringify(rec));
+  await env.TOKENS.put('order:hist:' + rec.at, JSON.stringify(rec), { expirationTtl: 366 * 86400 });
+  return { ok: true, items: lines.length, emailed: results, manual, copySentTo: ownerSent && ownerSent.ok ? copyTo : [], copyError: ownerSent && !ownerSent.ok ? ownerSent.error : null };
+}
+
+const ORDER_CSS = 'body{font-family:-apple-system,Segoe UI,Arial,sans-serif;margin:0;background:#f8fafc;color:#111827}.w{max-width:760px;margin:0 auto;padding:14px 14px 110px}h1{font-size:22px;margin:4px 0}' +
+  '.muted{color:#6b7280;font-size:13px}.cat{margin:18px 0 6px;font-weight:700;font-size:15px;color:#374151;display:flex;justify-content:space-between;cursor:pointer}.card{background:#fff;border-radius:12px;box-shadow:0 1px 2px rgba(0,0,0,.06)}' +
+  '.it{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #f1f5f9}.it:last-child{border-bottom:0}.nm{flex:1;min-width:0}.nm b{font-weight:600;font-size:15px}.nm div{font-size:12px;color:#6b7280}' +
+  '.box{text-align:center}.box label{display:block;font-size:10px;color:#6b7280;text-transform:uppercase;letter-spacing:.04em}input.n{width:58px;font-size:18px;padding:7px 4px;text-align:center;border:1px solid #d1d5db;border-radius:8px}input.n.o{border-color:#111827;font-weight:700}input.n.hit{background:#fef3c7}' +
+  'input.t,select.t,textarea.t{font-size:16px;padding:9px 10px;border:1px solid #d1d5db;border-radius:8px;width:100%;box-sizing:border-box}.bar{position:fixed;left:0;right:0;bottom:0;background:#111827;color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;justify-content:center}' +
+  'button{font-size:16px;border:0;border-radius:10px;padding:12px 18px;background:#111827;color:#fff;cursor:pointer}button.l{background:#fff;color:#111827}button.g{background:#e5e7eb;color:#111827}.ov{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:flex-end;justify-content:center}.sh{background:#fff;width:100%;max-width:760px;max-height:88vh;overflow:auto;border-radius:16px 16px 0 0;padding:16px;box-sizing:border-box}' +
+  '.pill{display:inline-block;background:#eef2ff;color:#3730a3;border-radius:10px;padding:1px 8px;font-size:11px}';
+
+function orderPinPage(msg) {
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Doughgirlz ordering</title><style>' + ORDER_CSS + '</style></head><body><div class="w" style="max-width:360px;padding-top:60px">' +
+    '<h1>Doughgirlz ordering</h1><p class="muted">Enter the ordering PIN.</p>' + (msg ? '<p style="color:#b91c1c">' + rEsc(msg) + '</p>' : '') +
+    '<form method="post" action="/api/order-login"><input class="t" name="pin" type="password" inputmode="numeric" autocomplete="off" autofocus placeholder="PIN" style="font-size:24px;text-align:center;letter-spacing:.3em"><br><br><button style="width:100%">Open</button></form></div></body></html>';
+}
+
+function orderStaffPage() {
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-capable" content="yes"><title>Doughgirlz ordering</title><style>' + ORDER_CSS + '</style></head><body><div class="w">' +
+  '<h1>Doughgirlz order</h1><div class="muted" id="sub">Loading…</div>' +
+  '<div style="display:flex;gap:8px;margin:12px 0"><input class="t" id="who" placeholder="Your name" style="flex:1"><input class="t" id="q" placeholder="Search items" style="flex:1"></div>' +
+  '<div class="muted" style="margin-bottom:6px"><b>How:</b> count what\'s on the shelf and type it in <b>On shelf</b>. The <b>Order</b> box fills itself in (change it if you need to). Leave both empty for anything you don\'t need. Then press <b>Review &amp; send</b>.</div>' +
+  '<div id="list"></div></div>' +
+  '<div class="bar"><span id="cnt">0 items to order</span><button class="l" id="rev">Review &amp; send</button></div>' +
+  '<div class="ov" id="ov"><div class="sh" id="sh"></div></div>' +
+  '<script>' + ORDER_STAFF_JS + '</script></body></html>';
+}
+const ORDER_STAFF_JS = String.raw`
+var C=null,last=null,st={};
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function ls(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+function sug(it,on){if(it.par==null||on===''||on==null||isNaN(on))return '';var n=Math.ceil(it.par-on);return n>0?n:0}
+function supName(id){var s=(C.suppliers||[]).filter(function(x){return x.id===id})[0];return s?s.name:''}
+function render(){
+  var q=document.getElementById('q').value.toLowerCase(),cats={},order=[];
+  C.items.forEach(function(it){if(q&&it.name.toLowerCase().indexOf(q)<0)return;if(!cats[it.cat]){cats[it.cat]=[];order.push(it.cat)}cats[it.cat].push(it)});
+  var h='';order.forEach(function(c){h+='<div class="cat">'+esc(c)+'</div><div class="card">';cats[c].forEach(function(it){var s=st[it.id]||{},lo=last&&last.qty[it.id];
+    h+='<div class="it"><div class="nm"><b>'+esc(it.name)+'</b><div>'+[it.par!=null?'Keep '+it.par+(it.unit?' '+esc(it.unit):''):(it.unit?esc(it.unit):''),esc(supName(it.supplier)),lo?'last ordered '+lo+' on '+esc(last.date):''].filter(Boolean).join(' · ')+'</div></div>'+
+    '<div class="box"><label>On shelf</label><input class="n" inputmode="decimal" data-id="'+it.id+'" data-k="on" value="'+(s.on!=null?esc(s.on):'')+'"></div>'+
+    '<div class="box"><label>Order</label><input class="n o'+(s.qty>0?' hit':'')+'" inputmode="decimal" data-id="'+it.id+'" data-k="qty" value="'+(s.qty!=null&&s.qty!==''?esc(s.qty):'')+'"></div></div>'});h+='</div>'});
+  document.getElementById('list').innerHTML=h||'<p class="muted">No items match.</p>';count()}
+function count(){var n=0;for(var k in st)if(parseFloat(st[k].qty)>0)n++;document.getElementById('cnt').textContent=n+(n===1?' item':' items')+' to order'}
+document.addEventListener('input',function(e){var t=e.target,id=t.getAttribute('data-id');if(!id)return;var it=C.items.filter(function(x){return x.id===id})[0],s=st[id]||(st[id]={});
+  if(t.getAttribute('data-k')==='on'){s.on=t.value;if(!s.typed){var v=sug(it,parseFloat(t.value));s.qty=v===''?'':v;var o=t.parentNode.parentNode.querySelector('input.o');o.value=s.qty;o.classList.toggle('hit',s.qty>0)}}
+  else{s.qty=t.value;s.typed=t.value!=='';t.classList.toggle('hit',parseFloat(t.value)>0)}
+  ls('dgorder',JSON.stringify(st));count()});
+document.getElementById('q').addEventListener('input',render);
+document.getElementById('who').addEventListener('change',function(){ls('dgwho',this.value)});
+document.getElementById('rev').onclick=function(){
+  var who=document.getElementById('who').value.trim();if(!who){alert('Please put your name in first.');document.getElementById('who').focus();return}
+  var g={},n=0;C.items.forEach(function(it){var s=st[it.id];if(s&&parseFloat(s.qty)>0){var k=supName(it.supplier)||'No supplier set';(g[k]=g[k]||[]).push(it.name+': <b>'+esc(s.qty)+'</b> '+esc(it.unit||''));n++}});
+  if(!n){alert('Nothing to order yet: put a number in at least one Order box.');return}
+  var h='<h2 style="margin:0 0 6px">Check the order</h2><p class="muted">'+n+' items. Make sure the numbers are right before sending.</p>';
+  Object.keys(g).sort().forEach(function(k){h+='<div class="cat">'+esc(k)+'</div><div class="card" style="padding:8px 12px">'+g[k].map(function(x){return '<div style="padding:4px 0">'+x+'</div>'}).join('')+'</div>'});
+  h+='<p><textarea class="t" id="note" rows="2" placeholder="Note (optional): e.g. out of oat milk, need it by Friday"></textarea></p><div style="display:flex;gap:10px"><button class="g" onclick="cl()" style="flex:1">Back</button><button id="go" style="flex:2">Send order</button></div>';
+  document.getElementById('sh').innerHTML=h;document.getElementById('ov').style.display='flex';
+  document.getElementById('go').onclick=function(){var b=this;b.disabled=true;b.textContent='Sending…';
+    var lines=C.items.map(function(it){var s=st[it.id]||{};return {id:it.id,onHand:s.on===''?null:s.on,qty:s.qty}}).filter(function(l){return l.qty>0||(l.onHand!=null&&l.onHand!=='')});
+    fetch('/api/order-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({by:who,note:document.getElementById('note').value,lines:lines})}).then(function(r){return r.json()}).then(function(j){
+      if(!j.ok){b.disabled=false;b.textContent='Send order';alert(j.error||'Could not send, try again');return}
+      var h='<h2 style="margin:0 0 8px">Order sent ✓</h2><p>'+j.items+' items.</p>';
+      (j.emailed||[]).forEach(function(r){h+='<p style="color:'+(r.ok?'#059669':'#b45309')+'"><b>'+esc(r.supplier)+'</b>: '+esc(r.status)+'</p>'});
+      (j.manual||[]).forEach(function(m){h+='<div class="card" style="padding:10px 12px;margin:8px 0"><b>'+esc(m.supplier)+'</b>: '+esc(m.how)+(m.url?' <a href="'+esc(m.url)+'" target="_blank">open</a>':'')+'<div class="muted" style="margin-top:4px">'+m.lines.map(esc).join('<br>')+'</div></div>'});
+      if(j.copySentTo&&j.copySentTo.length)h+='<p class="muted">A copy went to the manager.</p>';
+      h+='<button onclick="location.reload()" style="width:100%;margin-top:10px">Done</button>';
+      st={};ls('dgorder','{}');document.getElementById('sh').innerHTML=h}).catch(function(){b.disabled=false;b.textContent='Send order';alert('No connection, try again')})}};
+function cl(){document.getElementById('ov').style.display='none'}
+document.getElementById('ov').addEventListener('click',function(e){if(e.target===this)cl()});
+fetch('/api/order-data').then(function(r){if(r.status===401){location.reload();return null}return r.json()}).then(function(j){if(!j)return;C=j.config;
+  last=j.last?{date:j.last.date,qty:{}}:null;if(j.last)j.last.lines.forEach(function(l){last.qty[l.id]=l.qty});
+  try{st=JSON.parse(ls('dgorder')||'{}')||{}}catch(e){st={}}document.getElementById('who').value=ls('dgwho')||'';
+  document.getElementById('sub').textContent=(j.last?'Last order: '+j.last.date+' by '+j.last.by:'No orders sent from here yet')+' · '+C.items.length+' items';render()});
+`;
+
+function orderSetupPage() {
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ordering setup</title><style>' + ORDER_CSS +
+  'table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:5px;border-bottom:1px solid #eef2f7;font-size:13px;text-align:left;vertical-align:top}th{background:#f1f5f9;font-size:11px;text-transform:uppercase;color:#475569}td select{min-width:92px}td input,td select{width:100%;box-sizing:border-box;font-size:14px;padding:6px;border:1px solid #d1d5db;border-radius:6px}.x{background:none;color:#b91c1c;padding:4px 8px;font-size:18px}.w{max-width:1100px}</style></head><body><div class="w">' +
+  '<h1>Doughgirlz ordering · setup</h1><p class="muted">Fill in what you know. Staff only see the <b>/order</b> page. Anything without a supplier still gets ordered: it comes to you in the copy email.</p>' +
+  '<h3>Staff access</h3><div class="card" style="padding:12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span>Ordering PIN:</span><span id="pinState" class="muted"></span><input class="t" id="pin" placeholder="New PIN (4+ digits)" inputmode="numeric" style="max-width:200px"><button class="g" id="pinBtn">Set PIN</button></div>' +
+  '<p class="muted" style="margin:8px 0 0">Staff open <b id="link"></b>, type the PIN once, and the page remembers it on that phone or iPad. The PIN only opens ordering, not the dashboard. Changing it signs everyone out of ordering.</p>' +
+  '<div style="margin-top:10px">Copy of every order goes to: <input class="t" id="notify" placeholder="email(s), comma separated" style="max-width:420px"></div></div>' +
+  '<h3>Suppliers</h3><p class="muted">Leave "Send straight to supplier" off until you\'ve checked a test order. While it\'s off, orders only come to you.</p><div style="overflow:auto"><table id="sup"></table></div><button class="g" id="addSup" style="margin-top:6px">+ Add supplier</button>' +
+  '<h3>Items</h3><p class="muted"><b>Unit</b> = what you order and count in (e.g. box of 1000, 2L bottle, carton of 6). <b>Keep</b> = how many you want on the shelf after a delivery (the "par"); the order is Keep minus what\'s on the shelf.</p>' +
+  '<input class="t" id="q" placeholder="Search items" style="max-width:300px;margin-bottom:6px"><div style="overflow:auto"><table id="items"></table></div><button class="g" id="addIt" style="margin-top:6px">+ Add item</button>' +
+  '<datalist id="cats"></datalist></div><div class="bar"><span id="msg">Not saved yet</span><button class="l" id="save">Save</button></div>' +
+  '<script>' + ORDER_SETUP_JS + '</script></body></html>';
+}
+const ORDER_SETUP_JS = String.raw`
+var C=null;function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function sid(){return 's'+Math.random().toString(36).slice(2,8)}
+function dirty(){document.getElementById('msg').textContent='Unsaved changes'}
+function drawSup(){var h='<tr><th>Supplier</th><th>How you order</th><th>Email</th><th>Phone</th><th>Website</th><th>Contact name</th><th>Account no.</th><th>Order days / cut-off</th><th>Send straight to supplier</th><th></th></tr>';
+  C.suppliers.forEach(function(s,i){h+='<tr><td><input data-s="'+i+'" data-k="name" value="'+esc(s.name)+'"></td><td><select data-s="'+i+'" data-k="how">'+['email','phone','website'].map(function(o){return '<option'+(s.how===o?' selected':'')+'>'+o+'</option>'}).join('')+'</select></td>'+
+  ['email','phone','url','contact','account','days'].map(function(k){return '<td><input data-s="'+i+'" data-k="'+k+'" value="'+esc(s[k]||'')+'"></td>'}).join('')+'<td style="text-align:center"><input type="checkbox" data-s="'+i+'" data-k="live"'+(s.live?' checked':'')+' style="width:22px;height:22px"></td><td><button class="x" data-dels="'+i+'">×</button></td></tr>'});
+  document.getElementById('sup').innerHTML=h;drawItems()}
+function drawItems(){var q=document.getElementById('q').value.toLowerCase(),opts='<option value="">— none yet —</option>'+C.suppliers.map(function(s){return '<option value="'+esc(s.id)+'">'+esc(s.name||'(unnamed)')+'</option>'}).join('');
+  var h='<tr><th style="min-width:220px">Item</th><th>Group</th><th>Unit</th><th style="width:70px">Keep</th><th>Supplier</th><th></th></tr>';
+  C.items.forEach(function(it,i){if(q&&it.name.toLowerCase().indexOf(q)<0)return;h+='<tr><td><input data-i="'+i+'" data-k="name" value="'+esc(it.name)+'"></td><td><input list="cats" data-i="'+i+'" data-k="cat" value="'+esc(it.cat)+'"></td><td><input data-i="'+i+'" data-k="unit" value="'+esc(it.unit||'')+'" placeholder="e.g. box of 50"></td><td><input data-i="'+i+'" data-k="par" inputmode="decimal" value="'+(it.par==null?'':it.par)+'"></td><td><select data-i="'+i+'" data-k="supplier">'+opts.replace('value="'+esc(it.supplier)+'"','value="'+esc(it.supplier)+'" selected')+'</select></td><td><button class="x" data-deli="'+i+'">×</button></td></tr>'});
+  document.getElementById('items').innerHTML=h;var cs={};C.items.forEach(function(it){cs[it.cat]=1});document.getElementById('cats').innerHTML=Object.keys(cs).map(function(c){return '<option value="'+esc(c)+'">'}).join('')}
+document.addEventListener('input',function(e){var t=e.target,k=t.getAttribute('data-k');if(!k)return;var v=t.type==='checkbox'?t.checked:t.value;
+  if(t.hasAttribute('data-s')){C.suppliers[+t.getAttribute('data-s')][k]=v;if(k==='name')drawItems()}else if(t.hasAttribute('data-i')){var it=C.items[+t.getAttribute('data-i')];it[k]=k==='par'?(v===''?null:parseFloat(v)):v}dirty()});
+document.addEventListener('change',function(e){var t=e.target;if(t.type==='checkbox'&&t.hasAttribute('data-s')){C.suppliers[+t.getAttribute('data-s')].live=t.checked;dirty()}if(t.tagName==='SELECT'){var k=t.getAttribute('data-k');if(t.hasAttribute('data-s'))C.suppliers[+t.getAttribute('data-s')][k]=t.value;else if(t.hasAttribute('data-i'))C.items[+t.getAttribute('data-i')][k]=t.value;dirty()}});
+document.addEventListener('click',function(e){var t=e.target;if(t.hasAttribute('data-dels')){var s=C.suppliers[+t.getAttribute('data-dels')];if(!confirm('Remove supplier '+(s.name||'')+'?'))return;C.items.forEach(function(it){if(it.supplier===s.id)it.supplier=''});C.suppliers.splice(+t.getAttribute('data-dels'),1);drawSup();dirty()}
+  if(t.hasAttribute('data-deli')){var it=C.items[+t.getAttribute('data-deli')];if(!confirm('Remove '+it.name+'?'))return;C.items.splice(+t.getAttribute('data-deli'),1);drawItems();dirty()}});
+document.getElementById('addSup').onclick=function(){C.suppliers.push({id:sid(),name:'',how:'email',live:false});drawSup();dirty()};
+document.getElementById('addIt').onclick=function(){C.items.unshift({id:'',name:'',cat:'',unit:'',par:null,supplier:''});document.getElementById('q').value='';drawItems();dirty()};
+document.getElementById('q').addEventListener('input',drawItems);
+document.getElementById('notify').addEventListener('input',function(){C.notify=this.value;dirty()});
+document.getElementById('save').onclick=function(){var b=this;b.disabled=true;fetch('/api/order-config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(C)}).then(function(r){return r.json()}).then(function(j){b.disabled=false;
+  if(j.ok){C=j.config;drawSup();document.getElementById('msg').textContent='Saved ✓'}else document.getElementById('msg').textContent='Not saved: '+(j.error||'')}).catch(function(){b.disabled=false;document.getElementById('msg').textContent='Not saved, try again'})};
+document.getElementById('pinBtn').onclick=function(){var p=document.getElementById('pin').value.trim();if(!/^\d{4,8}$/.test(p)){alert('Use 4 to 8 digits');return}
+  fetch('/api/order-pin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:p})}).then(function(r){return r.json()}).then(function(j){if(j.ok){document.getElementById('pin').value='';document.getElementById('pinState').textContent='set ✓ (new PIN)'}else alert(j.error||'Could not set it')})};
+document.getElementById('link').textContent=location.origin+'/order';
+fetch('/api/order-data').then(function(r){return r.json()}).then(function(j){C=j.config;C.suppliers=C.suppliers||[];document.getElementById('notify').value=C.notify||'';document.getElementById('notify').placeholder=j.defaultNotify||'';document.getElementById('pinState').textContent=j.pinSet?'set ✓':'not set yet';drawSup()});
+`;
+
+function cleanOrderConfig(b) {
+  const sups = (Array.isArray(b.suppliers) ? b.suppliers : []).slice(0, 60).map((s) => ({
+    id: /^[\w-]{1,20}$/.test(s.id || '') ? s.id : 's' + Math.random().toString(36).slice(2, 8), name: orderStr(s.name, 80), how: ['email', 'phone', 'website'].includes(s.how) ? s.how : 'email',
+    email: orderStr(s.email, 200), phone: orderStr(s.phone, 40), url: /^https?:\/\//i.test(s.url || '') ? orderStr(s.url, 300) : (s.url ? 'https://' + orderStr(s.url, 290) : ''),
+    contact: orderStr(s.contact, 60), account: orderStr(s.account, 40), days: orderStr(s.days, 80), live: !!s.live })).filter((s) => s.name);
+  const supIds = new Set(sups.map((s) => s.id)), seen = new Set();
+  const items = (Array.isArray(b.items) ? b.items : []).slice(0, 400).map((it) => {
+    const name = orderStr(it.name, 100); if (!name) return null;
+    let id = /^[a-z0-9-]{1,48}$/.test(it.id || '') ? it.id : orderId(name); while (seen.has(id)) id = id.slice(0, 44) + '-' + Math.random().toString(36).slice(2, 5); seen.add(id);
+    return { id, name, cat: orderStr(it.cat, 50) || 'Other', unit: orderStr(it.unit, 40), par: orderNum(it.par), supplier: supIds.has(it.supplier) ? it.supplier : '' };
+  }).filter(Boolean);
+  return { items, suppliers: sups, notify: orderStr(b.notify, 300), updated: new Date().toISOString() };
+}
+
 export default {
   // Once a week (see the cron time in wrangler.toml) the weekly report is emailed.
   async scheduled(event, env, ctx) {
@@ -3014,6 +3211,49 @@ export default {
     const owner = loggedIn && await validOwner(env, getCookie(request, 'vd_owner'));   // unlocked with the owner password
     const ownerOnly = () => json({ error: 'This shows pay details. Unlock owner view first (Settings tab on the dashboard), then open this again.' }, 403);
 
+    // ---- Doughgirlz ordering (staff page works with the dashboard login OR the ordering PIN) ----
+    if (path === '/order' || path.startsWith('/api/order-') || path === '/order/setup') {
+      const orderOK = loggedIn || await validOrderToken(env, getCookie(request, 'vd_order'));
+      if (path === '/api/order-login' && request.method === 'POST') {
+        const pin = await orderPinInfo(env); let entered = '';
+        try { const f = await request.formData(); entered = String(f.get('pin') || ''); } catch (e) {}
+        if (!pin) return htmlResponse(orderPinPage('Ordering isn\'t set up yet. Ask a manager to set the PIN.'));
+        if (!timingSafeEqual(await pbkdf2B64(entered, pin.salt), pin.hash)) { await new Promise((r) => setTimeout(r, 700)); return htmlResponse(orderPinPage('That PIN isn\'t right.')); }
+        return new Response(null, { status: 303, headers: { Location: '/order', 'Set-Cookie': orderCookie(await makeOrderToken(env, pin.ver), 180 * 86400) } });
+      }
+      if (path === '/order') return orderOK ? htmlResponse(orderStaffPage()) : htmlResponse(orderPinPage(''));
+      if (path === '/order/setup') {
+        if (!loggedIn) return Response.redirect(url.origin + '/', 302);
+        if (!owner) return htmlResponse('<p style="font-family:Arial;padding:20px">Unlock owner view first (Settings tab on the dashboard), then open this again.</p>');
+        return htmlResponse(orderSetupPage());
+      }
+      if (path === '/api/order-data') {
+        if (!orderOK) return json({ error: 'auth' }, 401);
+        let last = null; try { last = JSON.parse(await env.TOKENS.get('order:last') || 'null'); } catch (e) {}
+        return json({ config: await getOrderConfig(env), last, pinSet: !!(await orderPinInfo(env)), defaultNotify: env.DG_PEOPLE_EMAIL_TO || env.REPORT_EMAIL_TO || '' });
+      }
+      if (path === '/api/order-send' && request.method === 'POST') {
+        if (!orderOK) return json({ ok: false, error: 'Please open the ordering page again and enter the PIN.' }, 401);
+        let b; try { b = await request.json(); } catch (e) { return json({ ok: false, error: 'bad request' }, 400); }
+        try { return json(await sendOrder(env, b || {})); } catch (e) { return json({ ok: false, error: String(e && e.message || e).slice(0, 200) }); }
+      }
+      if (path === '/api/order-config' && request.method === 'POST') {
+        if (!loggedIn) return json({ error: 'auth' }, 401);
+        if (!owner) return json({ ok: false, error: 'Unlock owner view first' }, 403);
+        let b; try { b = await request.json(); } catch (e) { return json({ ok: false, error: 'bad request' }, 400); }
+        const cfg = cleanOrderConfig(b || {}); await env.TOKENS.put('order:config', JSON.stringify(cfg)); return json({ ok: true, config: cfg });
+      }
+      if (path === '/api/order-pin' && request.method === 'POST') {
+        if (!loggedIn) return json({ error: 'auth' }, 401);
+        if (!owner) return json({ ok: false, error: 'Unlock owner view first' }, 403);
+        let b; try { b = await request.json(); } catch (e) { return json({ ok: false }, 400); }
+        const pin = String((b && b.pin) || ''); if (!/^\d{4,8}$/.test(pin)) return json({ ok: false, error: 'Use 4 to 8 digits' }, 400);
+        const sb = new Uint8Array(16); crypto.getRandomValues(sb); const salt = Array.from(sb).map((x) => x.toString(16).padStart(2, '0')).join('');
+        await env.TOKENS.put('order:pin', JSON.stringify({ salt, hash: await pbkdf2B64(pin, salt), ver: Date.now() }));
+        return json({ ok: true });
+      }
+      return json({ error: 'not found' }, 404);
+    }
     if (path === '/api/targets') {   // shared default targets (each device can still override its own)
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const tclean = (v) => String(v == null ? '' : v).replace(/[^0-9.]/g, '').slice(0, 6);
