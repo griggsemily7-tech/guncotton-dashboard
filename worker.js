@@ -3100,39 +3100,105 @@ async function orderLearned(env) {
   return out;
 }
 
-async function sendOrder(env, body) {
-  const cfg = await getOrderConfig(env), byId = {}; cfg.items.forEach((it) => { byId[it.id] = it; });
+// Staff press Send → the order is saved as "waiting for approval" and the manager gets an email with an Approve button
+// (and a link to change amounts). Suppliers are only emailed once it's approved. Website suppliers (Markris) are listed to enter by hand.
+const orderWhen = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+const orderTable = (ls) => '<table style="border-collapse:collapse;font-size:14px">' + ls.map((l) => '<tr><td style="padding:4px 14px 4px 0;border-bottom:1px solid #eee">' + rEsc(l.it.name) + '</td><td style="padding:4px 0;border-bottom:1px solid #eee"><b>' + l.qty + '</b> ' + rEsc(orderUnitOf(l.it, l.qty)) + '</td></tr>').join('') + '</table>';
+async function orderApproveToken(env, id) { return hmacB64(await getSessionKey(env), 'order-approve.' + id); }
+const orderCopyTo = (env, cfg) => String(cfg.notify || env.DG_PEOPLE_EMAIL_TO || env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean);
+function orderGroups(cfg, rawLines) {
+  const byId = {}; cfg.items.forEach((it) => { byId[it.id] = it; });
   const sup = {}; (cfg.suppliers || []).forEach((s) => { sup[s.id] = s; });
-  const by = orderStr(body.by, 40) || 'Someone', note = orderStr(body.note, 500);
-  const lines = (Array.isArray(body.lines) ? body.lines : []).map((l) => ({ it: byId[l.id], onHand: orderNum(l.onHand), qty: orderNum(l.qty) })).filter((l) => l.it && l.qty > 0);
-  const counts = {}; (Array.isArray(body.lines) ? body.lines : []).forEach((l) => { if (byId[l.id] && orderNum(l.onHand) != null) counts[l.id] = orderNum(l.onHand); });
-  if (!lines.length) return { ok: false, error: 'Nothing to order: put a number in at least one "Order" box.' };
+  const lines = rawLines.map((l) => ({ it: byId[l.id], qty: orderNum(l.qty) })).filter((l) => l.it && l.qty > 0);
   const groups = {}; lines.forEach((l) => { const k = sup[l.it.supplier] ? l.it.supplier : ''; (groups[k] = groups[k] || []).push(l); });
-  const today = toBrisbane(new Date()).dateStr, when = new Date(today + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
-  const copyTo = String(cfg.notify || env.DG_PEOPLE_EMAIL_TO || env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean);
-  const table = (ls) => '<table style="border-collapse:collapse;font-size:14px">' + ls.map((l) => '<tr><td style="padding:4px 14px 4px 0;border-bottom:1px solid #eee">' + rEsc(l.it.name) + '</td><td style="padding:4px 0;border-bottom:1px solid #eee"><b>' + l.qty + '</b> ' + rEsc(orderUnitOf(l.it, l.qty)) + '</td></tr>').join('') + '</table>';
-  const results = [], manual = [];
-  let ownerHtml = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937;max-width:640px"><h2 style="margin:0">Doughgirlz order · ' + rEsc(when) + '</h2><p style="color:#6b7280;margin-top:4px">Counted and sent by <b>' + rEsc(by) + '</b>' + (note ? '<br>Note: ' + rEsc(note) : '') + '</p>';
-  for (const k of Object.keys(groups).sort((a, b) => (a === '') - (b === ''))) {
-    const s = sup[k], ls = groups[k];
-    let status;
-    if (s && s.how === 'email' && s.email && s.live && emailMethod(env)) {
-      const html = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937">Hi ' + rEsc(s.contact || s.name) + ',<br><br>Please send the following to <b>Doughgirlz Bakehouse</b>' + (s.account ? ' (account ' + rEsc(s.account) + ')' : '') + ':<br><br>' + table(ls) + (note ? '<p>Note: ' + rEsc(note) + '</p>' : '') + '<p>Thank you!<br>Doughgirlz Bakehouse, Gun Cotton Coffee</p></div>';
-      const r = await sendEmailNow(env, { to: String(s.email).split(/[,;\s]+/).filter(Boolean), subject: 'Order from Doughgirlz Bakehouse · ' + when, html, attachments: [] });
-      status = r.ok ? 'Emailed to ' + s.email : 'Email to ' + s.email + ' FAILED (' + (r.error || '') + '), please order manually';
-      results.push({ supplier: s.name, ok: r.ok, status });
-    } else if (s && s.how === 'phone') { status = 'Phone order: ' + (s.phone || 'no number saved'); manual.push({ supplier: s.name, how: status, lines: ls.map((l) => [l.qty, orderUnitOf(l.it, l.qty), l.it.name].filter(Boolean).join(' ')) }); }
-    else if (s && s.how === 'website') { status = 'Order on their website' + (s.url ? ': ' + s.url : ''); manual.push({ supplier: s.name, how: status, url: s.url || null, lines: ls.map((l) => [l.qty, orderUnitOf(l.it, l.qty), l.it.name].filter(Boolean).join(' ')) }); }
-    else status = s ? (s.how === 'email' && !s.live ? 'Not sent to ' + s.name + ' yet: "send straight to supplier" is off in setup. Please order these' : 'Please order these') : 'No supplier set for these items yet. Please order them';
-    ownerHtml += '<h3 style="margin:18px 0 4px">' + rEsc(s ? s.name : 'No supplier set') + '</h3><div style="color:' + (/FAILED|Please|No supplier|Not sent/.test(status) ? '#b45309' : '#059669') + ';font-size:13px;margin-bottom:4px">' + rEsc(status) + (s && s.days ? ' · order days: ' + rEsc(s.days) : '') + '</div>' + table(ls);
-  }
-  ownerHtml += '<p style="color:#9ca3af;font-size:12px;margin-top:18px">Sent from the Doughgirlz ordering page. Change items, par levels and suppliers at ' + rEsc((env.PUBLIC_URL || '') + '/order/setup') + '</p></div>';
-  let ownerSent = null;
-  if (copyTo.length && emailMethod(env)) ownerSent = await sendEmailNow(env, { to: copyTo, subject: 'Doughgirlz order · ' + lines.length + ' items · ' + by, html: ownerHtml, attachments: [] });
-  const rec = { at: new Date().toISOString(), date: today, by, note, lines: lines.map((l) => ({ id: l.it.id, qty: l.qty, onHand: l.onHand, pack: l.it.pack > 0 ? l.it.pack : 1 })), counts };
+  const keys = Object.keys(groups).sort((a, b) => (a === '') - (b === '') || String(sup[a] && sup[a].name).localeCompare(String(sup[b] && sup[b].name)));
+  return { lines, groups, keys, sup };
+}
+
+async function sendOrder(env, body) {   // staff "Send order": save it and ask the manager to approve
+  const cfg = await getOrderConfig(env), byId = {}; cfg.items.forEach((it) => { byId[it.id] = it; });
+  const by = orderStr(body.by, 40) || 'Someone', note = orderStr(body.note, 500), raw = Array.isArray(body.lines) ? body.lines : [];
+  const { lines, groups, keys, sup } = orderGroups(cfg, raw);
+  const counts = {}; raw.forEach((l) => { if (byId[l.id] && orderNum(l.onHand) != null) counts[l.id] = orderNum(l.onHand); });
+  if (!lines.length) return { ok: false, error: 'Nothing to order: put a number in at least one "Order" box.' };
+  const today = toBrisbane(new Date()).dateStr, at = new Date().toISOString(), histKey = 'order:hist:' + at;
+  const idB = new Uint8Array(9); crypto.getRandomValues(idB); const id = Array.from(idB).map((x) => x.toString(16).padStart(2, '0')).join('');
+  const rec = { at, date: today, by, note, lines: lines.map((l) => ({ id: l.it.id, qty: l.qty, pack: l.it.pack > 0 ? l.it.pack : 1 })), counts, pendingId: id, status: 'waiting' };
   await env.TOKENS.put('order:last', JSON.stringify(rec));
-  await env.TOKENS.put('order:hist:' + rec.at, JSON.stringify(rec), { expirationTtl: 366 * 86400 });
-  return { ok: true, items: lines.length, emailed: results, manual, copySentTo: ownerSent && ownerSent.ok ? copyTo : [], copyError: ownerSent && !ownerSent.ok ? ownerSent.error : null };
+  await env.TOKENS.put(histKey, JSON.stringify(rec), { expirationTtl: 366 * 86400 });
+  await env.TOKENS.put('order:pending:' + id, JSON.stringify({ id, at, date: today, by, note, histKey, status: 'waiting', lines: rec.lines.map((l) => ({ id: l.id, qty: l.qty })) }), { expirationTtl: 30 * 86400 });
+  const t = await orderApproveToken(env, id), base = (env.PUBLIC_URL || '') + '/order/approve?id=' + id + '&t=' + encodeURIComponent(t);
+  let html = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937;max-width:640px"><h2 style="margin:0">Doughgirlz order to approve · ' + rEsc(orderWhen(today)) + '</h2><p style="color:#6b7280;margin-top:4px">Counted and sent by <b>' + rEsc(by) + '</b>' + (note ? '<br>Note: ' + rEsc(note) : '') + '</p>' +
+    '<p><a href="' + rEsc(base + '&go=1') + '" style="display:inline-block;background:#059669;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Approve &amp; send to suppliers</a> &nbsp; <a href="' + rEsc(base) + '" style="display:inline-block;background:#e5e7eb;color:#111827;padding:12px 18px;border-radius:8px;text-decoration:none">Change amounts first</a></p>';
+  keys.forEach((k) => { const s = sup[k];
+    const how = !s ? 'No supplier set: you\'ll need to order these yourself' : s.how === 'email' ? (s.email ? 'Will be emailed to ' + s.email + ' when you approve' : 'No email saved for ' + s.name + ': order these yourself') : s.how === 'website' ? 'Enter on their website after approving' + (s.url ? ' (' + s.url + ')' : '') : 'Phone order: ' + (s.phone || 'no number saved');
+    html += '<h3 style="margin:18px 0 4px">' + rEsc(s ? s.name : 'No supplier set') + '</h3><div style="color:#6b7280;font-size:13px;margin-bottom:4px">' + rEsc(how) + (s && s.days ? ' · ' + rEsc(s.days) : '') + '</div>' + orderTable(groups[k]);
+  });
+  html += '<p style="color:#9ca3af;font-size:12px;margin-top:18px">Nothing has gone to suppliers yet. This approval link works for 30 days. Change items and suppliers at ' + rEsc((env.PUBLIC_URL || '') + '/order/setup') + '</p></div>';
+  const to = orderCopyTo(env, cfg); let sent = null;
+  if (to.length && emailMethod(env)) sent = await sendEmailNow(env, { to, subject: 'Approve: Doughgirlz order · ' + lines.length + ' items · ' + by, html, attachments: [] });
+  return { ok: true, pending: true, items: lines.length, approverEmailed: sent && sent.ok ? to : [], emailError: sent && !sent.ok ? sent.error : (to.length ? null : 'No manager email set in ordering setup') };
+}
+
+async function approveOrder(env, id, edits, cancel) {   // manager presses Approve (or Cancel) on the approval page
+  const key = 'order:pending:' + id, p = JSON.parse(await env.TOKENS.get(key) || 'null');
+  if (!p) return { ok: false, error: 'This order wasn\'t found (approval links last 30 days).' };
+  if (p.status !== 'waiting') return { ok: false, already: true, status: p.status, error: 'This order was already ' + p.status + (p.doneAt ? ' on ' + orderWhen(p.doneAt.slice(0, 10)) : '') + '.', results: p.results || [], manual: p.manual || [] };
+  const cfg = await getOrderConfig(env);
+  if (Array.isArray(edits)) { const e = {}; edits.forEach((l) => { e[l.id] = orderNum(l.qty); }); p.lines = p.lines.map((l) => ({ id: l.id, qty: e[l.id] != null ? e[l.id] : l.qty })); }
+  const doneAt = new Date().toISOString();
+  if (cancel) { p.status = 'cancelled'; p.doneAt = doneAt; await env.TOKENS.put(key, JSON.stringify(p), { expirationTtl: 30 * 86400 }); await orderUpdateHist(env, p, []); return { ok: true, cancelled: true }; }
+  const { lines, groups, keys, sup } = orderGroups(cfg, p.lines);
+  if (!lines.length) return { ok: false, error: 'Every amount is 0. Use Cancel instead if you don\'t want to order anything.' };
+  const when = orderWhen(toBrisbane(new Date()).dateStr), results = [], manual = [];
+  for (const k of keys) {
+    const s = sup[k], ls = groups[k], list = ls.map((l) => [l.qty, orderUnitOf(l.it, l.qty), l.it.name].filter(Boolean).join(' '));
+    if (s && s.how === 'email' && s.email && emailMethod(env)) {
+      const html = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937">Hi ' + rEsc(s.contact || s.name) + ',<br><br>Please send the following to <b>Doughgirlz Bakehouse</b>' + (s.account ? ' (account ' + rEsc(s.account) + ')' : '') + ':<br><br>' + orderTable(ls) + (p.note ? '<p>Note: ' + rEsc(p.note) + '</p>' : '') + '<p>Thank you!<br>Doughgirlz Bakehouse, Gun Cotton Coffee</p></div>';
+      const r = await sendEmailNow(env, { to: String(s.email).split(/[,;\s]+/).filter(Boolean), subject: 'Order from Doughgirlz Bakehouse · ' + when, html, attachments: [] });
+      results.push({ supplier: s.name, ok: r.ok, status: r.ok ? 'Emailed to ' + s.email : 'Email to ' + s.email + ' FAILED (' + (r.error || '') + '). Please order these yourself', lines: list });
+    } else manual.push({ supplier: s ? s.name : 'No supplier set', how: !s ? 'Order these yourself' : s.how === 'website' ? 'Enter these on their website' : s.how === 'phone' ? 'Phone ' + (s.phone || '(no number saved)') : 'No email saved: order these yourself', url: s && s.how === 'website' ? s.url || null : null, lines: list });
+  }
+  p.status = 'approved'; p.doneAt = doneAt; p.results = results; p.manual = manual;
+  await env.TOKENS.put(key, JSON.stringify(p), { expirationTtl: 30 * 86400 });
+  await orderUpdateHist(env, p, p.lines);
+  return { ok: true, approved: true, results, manual };
+}
+async function orderUpdateHist(env, p, finalLines) {   // keep the learning accurate: history records what was really ordered
+  try {
+    const h = JSON.parse(await env.TOKENS.get(p.histKey) || 'null'); if (!h) return;
+    const cfg = await getOrderConfig(env), byId = {}; cfg.items.forEach((it) => { byId[it.id] = it; });
+    h.lines = finalLines.filter((l) => l.qty > 0).map((l) => ({ id: l.id, qty: l.qty, pack: byId[l.id] && byId[l.id].pack > 0 ? byId[l.id].pack : 1 })); h.status = p.status;
+    await env.TOKENS.put(p.histKey, JSON.stringify(h), { expirationTtl: 366 * 86400 });
+    const last = JSON.parse(await env.TOKENS.get('order:last') || 'null'); if (last && last.pendingId === p.id) { last.lines = h.lines; last.status = p.status; await env.TOKENS.put('order:last', JSON.stringify(last)); }
+  } catch (e) {}
+}
+function orderApprovePage() {
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Approve Doughgirlz order</title><style>' + ORDER_CSS + '</style></head><body><div class="w"><div id="main"><p class="muted">Loading…</p></div></div><script>' + ORDER_APPROVE_JS + '</script></body></html>';
+}
+const ORDER_APPROVE_JS = String.raw`
+var P=new URLSearchParams(location.search),id=P.get('id'),t=P.get('t'),D=null;
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function done(j){var h='<h1>'+(j.cancelled?'Order cancelled':'Order approved ✓')+'</h1>';
+  (j.results||[]).forEach(function(r){h+='<p style="color:'+(r.ok?'#059669':'#b45309')+'"><b>'+esc(r.supplier)+'</b>: '+esc(r.status)+'</p>'});
+  (j.manual||[]).forEach(function(m){h+='<div class="card" style="padding:12px;margin:10px 0"><b>'+esc(m.supplier)+'</b>: '+esc(m.how)+(m.url?' · <a href="'+esc(m.url)+'" target="_blank">open website</a>':'')+'<div style="margin-top:6px">'+m.lines.map(esc).join('<br>')+'</div></div>'});
+  document.getElementById('main').innerHTML=h}
+function draw(){var h='<h1>Approve Doughgirlz order</h1><p class="muted">Counted by <b>'+esc(D.by)+'</b> on '+esc(D.when)+(D.note?'<br>Note: '+esc(D.note):'')+'</p><p class="muted">Change any amount (0 = leave it off), then press Approve. Suppliers with an email get their order straight away.</p>';
+  D.groups.forEach(function(g){h+='<div class="cat">'+esc(g.supplier)+'</div><div class="muted" style="margin:-2px 0 6px">'+esc(g.how)+'</div><div class="card">';g.lines.forEach(function(l){h+='<div class="it"><div class="nm"><b>'+esc(l.name)+'</b><div>'+esc(l.unit)+'</div></div><div class="box"><label>Order</label><input class="n o" inputmode="decimal" data-id="'+esc(l.id)+'" value="'+esc(l.qty)+'"></div></div>'});h+='</div>'});
+  h+='<div style="display:flex;gap:10px;margin-top:16px"><button class="g" id="cx" style="flex:1">Cancel order</button><button id="ok" style="flex:2;background:#059669">Approve &amp; send to suppliers</button></div>';
+  document.getElementById('main').innerHTML=h;document.getElementById('ok').onclick=function(){go(false)};document.getElementById('cx').onclick=function(){if(confirm('Cancel this order? Nothing will be sent.'))go(true)}}
+function go(cancel){var lines=[].map.call(document.querySelectorAll('input[data-id]'),function(i){return {id:i.getAttribute('data-id'),qty:i.value===''?0:i.value}});
+  var b=document.getElementById('ok');if(b){b.disabled=true;b.textContent=cancel?'Cancelling…':'Sending…'}
+  fetch('/api/order-approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id,t:t,cancel:cancel,lines:lines})}).then(function(r){return r.json()}).then(function(j){if(j.ok)done(j);else{document.getElementById('main').innerHTML='<h1>Not sent</h1><p>'+esc(j.error||'Something went wrong')+'</p>'+(j.already?'':'<button onclick="location.reload()">Try again</button>')}}).catch(function(){if(b){b.disabled=false;b.textContent='Approve & send to suppliers'}alert('No connection, try again')})}
+fetch('/api/order-pending?id='+encodeURIComponent(id)+'&t='+encodeURIComponent(t)).then(function(r){return r.json()}).then(function(j){if(!j.ok){document.getElementById('main').innerHTML='<h1>Order</h1><p>'+esc(j.error)+'</p>';return}
+  if(j.status!=='waiting'){done({cancelled:j.status==='cancelled',results:j.results,manual:j.manual});document.querySelector('h1').textContent='This order was already '+j.status;return}
+  D=j;if(P.get('go')==='1'){document.getElementById('main').innerHTML='<p class="muted">Sending…</p>';go(false)}else draw()});
+`;
+async function orderPendingView(env, id) {
+  const p = JSON.parse(await env.TOKENS.get('order:pending:' + id) || 'null'); if (!p) return { ok: false, error: 'This order wasn\'t found (approval links last 30 days).' };
+  const cfg = await getOrderConfig(env), { groups, keys, sup } = orderGroups(cfg, p.lines);
+  return { ok: true, status: p.status, results: p.results || [], manual: p.manual || [], by: p.by, note: p.note, when: orderWhen(p.date),
+    groups: keys.map((k) => { const s = sup[k]; return { supplier: s ? s.name : 'No supplier set', how: !s ? 'Order these yourself' : s.how === 'email' ? (s.email ? 'Emailed to ' + s.email : 'No email saved') : s.how === 'website' ? 'Enter on their website after approving' : 'Phone order', lines: groups[k].map((l) => ({ id: l.it.id, name: l.it.name, qty: l.qty, unit: orderUnitOf(l.it, 2) })) }; }) };
 }
 
 const ORDER_CSS = 'body{font-family:-apple-system,Segoe UI,Arial,sans-serif;margin:0;background:#f8fafc;color:#111827}.w{max-width:760px;margin:0 auto;padding:14px 14px 110px}h1{font-size:22px;margin:4px 0}' +
@@ -3193,10 +3259,10 @@ document.getElementById('rev').onclick=function(){
     var lines=C.items.map(function(it){var s=st[it.id]||{};return {id:it.id,onHand:s.on===''?null:s.on,qty:s.qty}}).filter(function(l){return l.qty>0||(l.onHand!=null&&l.onHand!=='')});
     fetch('/api/order-send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({by:who,note:document.getElementById('note').value,lines:lines})}).then(function(r){return r.json()}).then(function(j){
       if(!j.ok){b.disabled=false;b.textContent='Send order';alert(j.error||'Could not send, try again');return}
-      var h='<h2 style="margin:0 0 8px">Order sent ✓</h2><p>'+j.items+' items.</p>';
+      var h='<h2 style="margin:0 0 8px">Order sent ✓</h2><p>'+j.items+' items '+(j.pending?'sent to the manager to approve. Nothing goes to suppliers until it\'s approved.':'.')+'</p>'+(j.emailError?'<p style="color:#b45309">Heads up: '+esc(j.emailError)+'. Tell the manager.</p>':'');
       (j.emailed||[]).forEach(function(r){h+='<p style="color:'+(r.ok?'#059669':'#b45309')+'"><b>'+esc(r.supplier)+'</b>: '+esc(r.status)+'</p>'});
       (j.manual||[]).forEach(function(m){h+='<div class="card" style="padding:10px 12px;margin:8px 0"><b>'+esc(m.supplier)+'</b>: '+esc(m.how)+(m.url?' <a href="'+esc(m.url)+'" target="_blank">open</a>':'')+'<div class="muted" style="margin-top:4px">'+m.lines.map(esc).join('<br>')+'</div></div>'});
-      if(j.copySentTo&&j.copySentTo.length)h+='<p class="muted">A copy went to the manager.</p>';
+      
       h+='<button onclick="location.reload()" style="width:100%;margin-top:10px">Done</button>';
       st={};ls('dgorder','{}');document.getElementById('sh').innerHTML=h}).catch(function(){b.disabled=false;b.textContent='Send order';alert('No connection, try again')})}};
 function cl(){document.getElementById('ov').style.display='none'}
@@ -3210,11 +3276,11 @@ fetch('/api/order-data').then(function(r){if(r.status===401){location.reload();r
 function orderSetupPage() {
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ordering setup</title><style>' + ORDER_CSS +
   'table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:5px;border-bottom:1px solid #eef2f7;font-size:13px;text-align:left;vertical-align:top}th{background:#f1f5f9;font-size:11px;text-transform:uppercase;color:#475569}td select{min-width:92px}td input,td select{width:100%;box-sizing:border-box;font-size:14px;padding:6px;border:1px solid #d1d5db;border-radius:6px}.x{background:none;color:#b91c1c;padding:4px 8px;font-size:18px}.w{max-width:1100px}</style></head><body><div class="w">' +
-  '<h1>Doughgirlz ordering · setup</h1><p class="muted">Fill in what you know. Staff only see the <b>/order</b> page. Anything without a supplier still gets ordered: it comes to you in the copy email.</p>' +
+  '<h1>Doughgirlz ordering · setup</h1><p class="muted">Fill in what you know. Staff only see the <b>/order</b> page. Every order comes to you to approve before anything goes to a supplier.</p>' +
   '<h3>Staff access</h3><div class="card" style="padding:12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span>Ordering PIN:</span><span id="pinState" class="muted"></span><input class="t" id="pin" placeholder="New PIN (4+ digits)" inputmode="numeric" style="max-width:200px"><button class="g" id="pinBtn">Set PIN</button></div>' +
   '<p class="muted" style="margin:8px 0 0">Staff open <b id="link"></b>, type the PIN once, and the page remembers it on that phone or iPad. The PIN only opens ordering, not the dashboard. Changing it signs everyone out of ordering.</p>' +
-  '<div style="margin-top:10px">Copy of every order goes to: <input class="t" id="notify" placeholder="email(s), comma separated" style="max-width:420px"></div></div>' +
-  '<h3>Suppliers</h3><p class="muted">Leave "Send straight to supplier" off until you\'ve checked a test order. While it\'s off, orders only come to you.</p><div style="overflow:auto"><table id="sup"></table></div><button class="g" id="addSup" style="margin-top:6px">+ Add supplier</button>' +
+  '<div style="margin-top:10px">Orders to approve go to: <input class="t" id="notify" placeholder="email(s), comma separated" style="max-width:420px"></div></div>' +
+  '<h3>Suppliers</h3><p class="muted">Every order comes to you first with an <b>Approve</b> button. Suppliers with an email get their order the moment you approve; website suppliers (e.g. Markris) are listed for you to enter.</p><div style="overflow:auto"><table id="sup"></table></div><button class="g" id="addSup" style="margin-top:6px">+ Add supplier</button>' +
   '<h3>Items</h3><p class="muted"><b>Count in</b> = what staff count (e.g. cartons, each, bottles/cans). <b>Order in</b> + <b>How many in one</b> = only for things counted singly but ordered in bulk: e.g. count bottles, order in <i>cartons</i>, <i>24</i> in one, and the page turns 30 bottles short into 2 cartons. Leave them blank to order in the same unit you count. <b>Keep</b> = how many you want (in the Count unit) after a delivery; the order is Keep minus the count. Leave it blank and the page learns it from the staff counts (shown in grey as ~number once it has 2+ counts).</p>' +
   '<input class="t" id="q" placeholder="Search items" style="max-width:300px;margin-bottom:6px"><div style="overflow:auto"><table id="items"></table></div><button class="g" id="addIt" style="margin-top:6px">+ Add item</button>' +
   '<datalist id="cats"></datalist></div><div class="bar"><span id="msg">Not saved yet</span><button class="l" id="save">Save</button></div>' +
@@ -3224,9 +3290,9 @@ const ORDER_SETUP_JS = String.raw`
 var C=null,L={};function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function sid(){return 's'+Math.random().toString(36).slice(2,8)}
 function dirty(){document.getElementById('msg').textContent='Unsaved changes'}
-function drawSup(){var h='<tr><th>Supplier</th><th>How you order</th><th>Email</th><th>Phone</th><th>Website</th><th>Contact name</th><th>Account no.</th><th>Order days / cut-off</th><th>Send straight to supplier</th><th></th></tr>';
+function drawSup(){var h='<tr><th>Supplier</th><th>How you order</th><th>Email</th><th>Phone</th><th>Website</th><th>Contact name</th><th>Account no.</th><th>Order days / cut-off</th><th></th></tr>';
   C.suppliers.forEach(function(s,i){h+='<tr><td><input data-s="'+i+'" data-k="name" value="'+esc(s.name)+'"></td><td><select data-s="'+i+'" data-k="how">'+['email','phone','website'].map(function(o){return '<option'+(s.how===o?' selected':'')+'>'+o+'</option>'}).join('')+'</select></td>'+
-  ['email','phone','url','contact','account','days'].map(function(k){return '<td><input data-s="'+i+'" data-k="'+k+'" value="'+esc(s[k]||'')+'"></td>'}).join('')+'<td style="text-align:center"><input type="checkbox" data-s="'+i+'" data-k="live"'+(s.live?' checked':'')+' style="width:22px;height:22px"></td><td><button class="x" data-dels="'+i+'">×</button></td></tr>'});
+  ['email','phone','url','contact','account','days'].map(function(k){return '<td><input data-s="'+i+'" data-k="'+k+'" value="'+esc(s[k]||'')+'"></td>'}).join('')+'<td><button class="x" data-dels="'+i+'">×</button></td></tr>'});
   document.getElementById('sup').innerHTML=h;drawItems()}
 function drawItems(){var q=document.getElementById('q').value.toLowerCase(),opts='<option value="">— none yet —</option>'+C.suppliers.map(function(s){return '<option value="'+esc(s.id)+'">'+esc(s.name||'(unnamed)')+'</option>'}).join('');
   var h='<tr><th style="min-width:220px">Item</th><th>Group</th><th>Count in</th><th>Order in</th><th style="width:70px">How many in one</th><th style="width:70px">Keep</th><th>Supplier</th><th></th></tr>';
@@ -3290,7 +3356,17 @@ export default {
     const ownerOnly = () => json({ error: 'This shows pay details. Unlock owner view first (Settings tab on the dashboard), then open this again.' }, 403);
 
     // ---- Doughgirlz ordering (staff page works with the dashboard login OR the ordering PIN) ----
-    if (path === '/order' || path.startsWith('/api/order-') || path === '/order/setup') {
+    if (path === '/order' || path.startsWith('/api/order-') || path === '/order/setup' || path === '/order/approve') {
+      // Approval (from the link in the manager's email): no login needed, the link carries a signed token.
+      if (path === '/order/approve') return htmlResponse(orderApprovePage());
+      if (path === '/api/order-pending' || (path === '/api/order-approve' && request.method === 'POST')) {
+        let id, t, b = null;
+        if (path === '/api/order-pending') { id = url.searchParams.get('id') || ''; t = url.searchParams.get('t') || ''; }
+        else { try { b = await request.json(); } catch (e) { return json({ ok: false, error: 'bad request' }, 400); } id = String((b && b.id) || ''); t = String((b && b.t) || ''); }
+        if (!/^[0-9a-f]{18}$/.test(id) || !timingSafeEqual(t, await orderApproveToken(env, id))) { await new Promise((r) => setTimeout(r, 500)); return json({ ok: false, error: 'This approval link isn\'t valid.' }, 403); }
+        try { return json(path === '/api/order-pending' ? await orderPendingView(env, id) : await approveOrder(env, id, b.lines, !!b.cancel)); }
+        catch (e) { return json({ ok: false, error: String(e && e.message || e).slice(0, 200) }); }
+      }
       const orderOK = loggedIn || await validOrderToken(env, getCookie(request, 'vd_order'));
       if (path === '/api/order-login' && request.method === 'POST') {
         const pin = await orderPinInfo(env); let entered = '';
