@@ -2347,7 +2347,7 @@ function renderWeekReportHtml(data, opts) {
 // (2) Resend (RESEND_API_KEY). Gmail is used if it's set up.
 const emailMethod = (env) => env.GMAIL_SCRIPT_URL ? 'gmail' : env.RESEND_API_KEY ? 'resend' : null;
 async function sendEmailNow(env, m) {
-  const mime = (n) => /\.pdf$/i.test(n) ? 'application/pdf' : 'text/html';
+  const mime = (n) => /\.pdf$/i.test(n) ? 'application/pdf' : /\.xlsx$/i.test(n) ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/html';
   if (env.GMAIL_SCRIPT_URL) {
     const r = await fetch(env.GMAIL_SCRIPT_URL, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ secret: env.GMAIL_SCRIPT_SECRET || '', to: m.to, subject: m.subject, html: m.html, fromName: 'Gun Cotton Dashboard', attachments: m.attachments.map((a) => ({ filename: a.filename, content: a.content, type: mime(a.filename) })) }) });
@@ -2764,6 +2764,224 @@ async function htmlToPdfBytes(env, html) {
   return null;
 }
 
+
+/* ================= Weekly retail report: retail coffee bags + merch (pods, syrups, caps…) for both venues, as Excel =================
+   Laid out like the "Cafe and Cart coffee orders" spreadsheet: one column per week (Mon–Sun), a CAFÉ section and a CART/DG section.
+   History up to the week of 7–13 Dec 2026 comes from that spreadsheet (RETAIL_SEED). From RETAIL_SQUARE_FROM on, each week is counted
+   from Square sales and kept for good in KV ('retailwk1:<venue>:<monday>'), so every Monday's file has every week so far. */
+const RETAIL_SQUARE_FROM = '2026-12-14';   // first week counted from Square (the spreadsheet covers everything before it)
+const RETAIL_SEED = {"weeks":["2025-07-28","2025-08-04","2025-08-11","2025-08-18","2025-08-25","2025-09-01","2025-09-08","2025-09-15","2025-09-22","2025-09-29","2025-10-06","2025-10-13","2025-10-20","2025-10-27","2025-11-03","2025-11-10","2025-11-17","2025-11-24","2025-12-01","2025-12-08","2025-12-15","2025-12-22","2025-12-29","2026-01-05","2026-01-12","2026-01-19","2026-01-26","2026-02-02","2026-02-09","2026-02-16","2026-02-23","2026-03-02","2026-03-09","2026-03-16","2026-03-23","2026-03-30","2026-04-06","2026-04-13","2026-04-20","2026-04-27","2026-05-04","2026-05-11","2026-05-18","2026-05-25","2026-06-01","2026-06-08","2026-06-15","2026-06-22","2026-06-29","2026-07-06","2026-07-13","2026-07-20","2026-07-27","2026-08-03","2026-08-10","2026-08-17","2026-08-24","2026-08-31","2026-09-07","2026-09-14","2026-09-21","2026-09-28","2026-10-05","2026-10-12","2026-10-19","2026-10-26","2026-11-02","2026-11-09","2026-11-16","2026-11-23","2026-11-30","2026-12-07"],"guncotton":[["22 Caliber","1kg",30,[null,null,null,null,null,null,null,null,null,null,null,1,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1,1]],["22 Caliber","500g",15,[1,null,null,null,null,null,null,null,null,null,null,1,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1,null,1,null,null,1,null,null,null,null,1,null,null,null,1]],["22 Caliber","250g",7.5,[1,null,null,null,null,1,null,1,null,null,null,1,null,null,1,null,null,null,1,3,1,1,null,null,null,null,null,null,null,null,null,null,null,null,null,2,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1,null,1]],["44 Caliber","9kg TIN",270,[8,6,5,4,6,7,8,6,7,6,2,11,6,5,8,5,6,8,6,7,8,5,5,6,5,11,6,7,6,5,4,6,10,8,3,9,8,4,12,7,5,7,10,10,6,10,6,7,7,7,5,13,4,6,6,6,8,12,10,8,10,8,6,9,6,5,9,9,6,3,3,6]],["44 Caliber","1kg",30,[32,31,41,43,36,40,52,41,32,53,47,49,34,45,48,30,43,42,50,51,56,57,37,60,49,49,42,46,51,40,35,29,32,41,50,45,49,24,42,46,36,46,34,49,41,39,44,56,45,51,51,40,47,38,37,47,40,46,37,42,46,35,41,28,30,36,33,28,19,29,30,30]],["44 Caliber","500g",15,[15,20,24,30,22,17,21,23,28,23,24,24,17,19,20,15,15,9,22,15,31,29,22,20,33,25,18,21,21,27,13,16,19,21,17,19,19,24,19,20,21,23,16,24,18,21,21,25,24,28,13,26,16,21,29,23,24,27,31,26,17,24,15,15,16,14,10,14,8,15,18,19]],["44 Caliber","250g",7.5,[12,8,10,15,8,14,10,12,7,10,14,16,15,12,9,13,12,16,19,23,30,18,15,23,13,14,12,11,6,7,3,3,4,16,11,13,8,10,15,8,10,3,8,14,13,11,17,15,12,15,14,8,16,10,17,15,16,12,17,18,8,10,7,9,7,10,4,10,1,7,13,9]],["Ak47 Blend","1kg",30,[31,33,17,18,19,19,26,17,20,23,27,20,26,24,27,29,26,28,21,20,25,38,20,34,30,23,21,34,26,15,34,19,30,26,17,23,26,19,27,25,24,24,28,31,22,32,34,51,29,31,27,31,28,25,25,26,23,19,20,25,17,23,21,22,22,13,20,18,15,15,25,21]],["Ak47 Blend","500g",15,[11,7,15,17,8,10,13,12,11,15,11,12,5,11,13,12,11,11,17,15,17,16,12,16,9,10,14,10,8,8,9,15,7,6,11,11,12,12,10,10,19,11,13,12,15,11,13,7,12,10,18,15,13,11,8,9,16,14,11,12,9,12,7,8,4,4,7,6,7,4,12,8]],["Ak47 Blend","250g",7.5,[6,4,10,6,3,9,3,6,7,9,5,4,10,5,3,9,8,1,8,14,10,12,11,10,7,3,8,5,5,2,7,6,4,6,6,5,9,2,4,8,2,0,7,6,6,6,15,7,4,10,3,3,7,6,4,5,7,5,5,12,4,9,null,5,4,null,4,5,2,6,6,5]],["Bb Gun Decaf","1kg",30,[2,2,null,4,1,3,2,2,null,2,2,1,null,3,1,null,2,3,2,1,1,4,1,null,1,3,1,null,2,null,3,null,null,1,1,1,1,1,null,3,3,1,null,null,2,3,3,null,1,5,2,1,4,3,2,2,2,1,2,6,5,1,1,null,5,6,2,null,1]],["Bb Gun Decaf","500g",15,[3,3,2,3,2,2,2,2,null,2,2,2,3,null,3,1,3,null,2,3,3,3,1,1,null,1,null,2,2,3,1,1,1,null,2,3,2,1,1,1,null,3,1,3,2,3,2,2,5,1,5,4,1,3,2,5,null,2,3,1,1,null,2,2,1,null,null,2,null,2,2,1]],["Bb Gun Decaf","250g",7.5,[2,2,3,3,2,3,1,null,3,2,1,1,2,1,1,3,1,3,3,5,2,3,1,4,7,null,3,3,5,2,5,2,null,5,5,1,1,2,3,3,2,2,1,3,3,1,3,4,7,1,3,2,2,1,4,1,2,1,1,3,3,null,2,null,null,3,1,3,null,1,2,2]],["Colt Blend","5kg TIN",150,[null,1,null,1,0,1,null,null,1,null,null,null,null,1,1,1,null,1,null,null,1,null,null,null,null,1,null,null,1,null,null,null,1,1,null,1.8,null,1,1.8,null,null,null,1.8,null,1,null,1.8,null,1,1,null,null,1,1,null,null,null,1,null,1,1,null,null,null,null,1,null,1,null,null,1]],["Colt Blend","1kg",30,[18,14,19,19,23,16,11,22,25,19,25,19,17,21,18,18,20,24,26,18,20,27,23,18,18,15,17,23,10,21,24,17,18,14,23,14,16,14,19,19,13,28,17,15,18,17,26,33,28,24,19,19,6,16,19,29,23,11,24,14,20,21,9,19,16,11,14,11,14,10,18,7]],["Colt Blend","500g",15,[12,1,7,5,5,10,7,7,6,6,13,4,8,11,6,8,5,11,9,6,14,10,7,9,7,10,5,7,5,9,9,14,7,11,8,8,9,9,5,8,6,10,2,6,12,9,11,14,14,6,9,10,6,8,6,4,17,6,12,3,6,10,4,8,6,null,8,5,5,4,5,8]],["Colt Blend","250g",7.5,[5,2,9,4,8,5,3,7,1,5,6,4,3,6,5,9,6,2,7,8,11,7,11,5,6,6,6,4,2,3,2,6,5,6,9,5,3,2,null,6,6,6,11,7,12,9,10,7,6,4,3,4,3,2,7,4,5,10,3,8,6,4,6,4,7,2,3,3,1,2,6,4]],["Single Origin","1kg",30,[null,null,null,null,null,1,null,null,null,null,1,2,1,1,null,null,1,1,1,2,1,4,null,3,null,1,1,1,null,3,3,7,null,null,null,null,null,2,null,null,2,null,null,null,null,1,null,null,3,2,1,null,1,2,1,null,3,null,1,null,null,2,1,3]],["Single Origin","500g",15,[2,3,4,4,null,4,3,1,null,3,3,2,3,1,2,1,2,2,2,1,1,3,3,2,3,6,null,1,1,2,1,2,6,3,3,1,1,2,2,4,1,1,3,null,2,1,2,3,6,1,3,null,5,1,2,1,7,2,4,1,3,3,1,null,null,1,null,2]],["Single Origin","250g",7.5,[2,6,3,4,2,2,2,4,null,3,5,1,3,4,2,6,4,2,3,2,7,1,5,5,2,2,1,null,1,2,5,7,4,null,2,1,2,1,2,5,2,1,3,null,1,1,6,1,3,4,5,5,3,4,3,10,null,6,5,6,3,3,1,3,7,1,3,2,1,3,null,3]],["Special","",20,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,6480,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1]]],"doughgirlz":[["22 Caliber","1kg",30,[]],["22 Caliber","500g",15,[]],["22 Caliber","250g",7.5,[]],["44 Caliber","9kg TIN",270,[2,0,1,0,1,0.45,0,1,1.5,null,0.5,1.2,1,2,0,1,0,1,0,1,1,1,1,2,1,0,1,1,2,null,1,1,1,2,1,2,1,0,2,null,1,1,2,0,1,2,1,1,1,2,1,3,0,null,1,2,0,3,1,1,1,1,5,1,3,3,3,1,6,3,1,2]],["44 Caliber","1kg",30,[15,17,29,21,23,22,10,13,15,15,23,7,19,17,15,10,15,19,17,26,33,28,24,22,13,26,15,42,25,18,23,19,29,20,24,32,17,27,29,35,21,24,21,24,19,28,11,17,30,33,21,35,31,24,34,25,23,32,25,20,30,44,59,35,47,50,33,52,39,43,39,38]],["44 Caliber","500g",15,[15,10,8,8,16,10,10,11,13,5,7,9,4,16,5,8,4,12,10,16,6,20,16,9,12,13,12,10,18,8,9,9,24,14,17,22,14,25,10,14,15,20,10,15,20,23,12,8,11,20,21,20,17,9,18,15,15,18,16,15,7,5,9,16,16,23,27,15,13,24,12,23]],["44 Caliber","250g",7.5,[11,9,3,11,10,9,7,4,2,6,4,6,3,5,8,7,8,4,5,15,11,15,15,11,6,11,9,11,10,10,5,7,10,7,5,17,4,6,10,11,14,11,6,13,12,15,13,14,11,13,11,7,10,16,10,9,9,7,12,10,16,3,26,21,13,16,15,26,9,10,7,18]],["Ak47 Blend","1kg",30,[8,12,10,2,6,16,6,10,10,10,4,11,6,3,10,7,13,7,10,9,7,8,11,10,10,6,12,8,7,11,13,12,15,16,23,18,16,16,9,12,22,11,21,14,19,10,8,14,10,14,19,24,17,11,23,8,14,22,23,17,22,36,35,25,21,29,27,30,31,34,18,28]],["Ak47 Blend","500g",15,[6,1,8,3,13,7,9,8,6,8,5,7,4,7,8,7,7,8,7,5,21,5,17,5,3,3,11,12,5,6,4,10,16,15,7,8,9,8,7,13,12,17,8,10,11,5,11,3,6,13,9,5,14,7,8,11,7,11,10,10,6,8,11,15,16,19,8,14,12,13,14,18]],["Ak47 Blend","250g",7.5,[1,4,6,2,5,5,null,6,6,1,5,5,1,6,8,2,6,2,1,4,5,4,7,5,5,2,1,4,8,3,6,3,15,11,5,5,7,3,6,5,9,10,7,6,8,6,5,7,2,7,6,7,12,8,4,6,3,4,11,13,20,24,15,5,8,12,11,15,7,13,20,16]],["Bb Gun Decaf","1kg",30,[null,1,1,4,null,2,null,1,null,1,1,null,null,1,2,null,null,null,null,1,null,1,null,null,null,1,null,null,1,null,null,null,null,1,null,1,1,null,1,2,2,1,null,1,2,null,1,1,null,3,null,null,4,3,1,1,4,1,1,2,11,3,8,4,6,5,4,2,3,1,4,4]],["Bb Gun Decaf","500g",15,[2,1,null,null,3,null,1,4,1,null,null,null,null,2,null,2,null,null,null,3,null,1,1,null,2,1,null,1,1,null,null,null,1,2,2,null,null,1,3,null,1,4,3,3,5,1,null,1,null,2,2,1,2,1,1,null,1,2,null,5,1,1,2,2,null,3,2,2,3,3,null,1]],["Bb Gun Decaf","250g",7.5,[1,4,2,2,2,null,1,1,3,2,1,2,1,null,2,null,null,1,null,2,1,2,2,1,1,2,2,2,null,2,null,1,2,2,2,2,3,1,2,3,4,3,2,null,4,1,1,3,null,2,3,null,1,null,3,1,2,1,null,3,7,4,6,6,3,1,3,2,5,4,3,3]],["Colt Blend","5kg TIN",150,[]],["Colt Blend","1kg",30,[9,9,8,3,10,21,5,12,6,7,6,7,12,8,13,6,7,4,11,10,5,7,12,10,12,2,5,6,5,12,9,7,11,13,12,4,18,15,6,18,13,19,12,12,15,23,7,11,7,15,15,12,13,14,16,7,7,11,12,14,19,16,26,16,19,21,20,17,11,20,15,29]],["Colt Blend","500g",15,[6,1,4,7,4,5,5,7,4,5,1,7,3,3,6,2,1,2,4,5,4,2,1,6,3,2,9,4,6,5,9,4,4,6,4,5,6,8,13,5,8,9,2,7,6,11,6,3,3,6,5,5,4,8,4,3,6,7,5,7,7,9,10,10,11,9,7,12,11,10,14,11]],["Colt Blend","250g",7.5,[1,4,1,3,4,2,3,4,6,2,2,1,2,6,1,3,5,3,null,5,4,4,7,4,1,1,3,1,2,3,8,6,9,2,2,4,4,1,6,15,7,5,3,1,6,5,4,2,2,1,9,3,8,3,5,3,4,1,9,9,5,12,14,6,6,15,5,10,4,10,12,12]],["Single Origin","1kg",30,[2,1,1,null,null,null,null,1,null,null,null,null,2,null,null,1,null,1,null,1,1,null,null,null,1,1,null,3,2,3,1,3,5,1,2,null,null,4,null,1,1,1,null,3,3,5,null,1,1,2,null,1,5,2,4,2,null,2,null,null,null,null,null,null,null,null,6,1]],["Single Origin","500g",15,[null,1,4,1,1,1,1,2,2,3,3,null,1,1,null,1,1,2,3,1,null,2,1,1,1,1,4,1,null,5,null,3,2,3,1,2,1,5,4,2,2,5,null,4,3,4,1,1,1,3,1,5,6,2,5,5,3,2,5,6,3,2,5,4,4,3,1,null,3,2,2,1]],["Single Origin","250g",7.5,[6,3,null,2,4,1,null,5,null,1,1,1,1,1,1,null,7,null,3,2,null,5,5,4,null,1,3,2,3,2,4,4,6,6,2,3,9,2,6,7,7,4,2,11,4,9,3,1,3,7,5,6,14,12,7,4,4,11,7,12,14,11,31,16,13,8,3,13,9,9,12,7]],["Special","",20,[]],["Keep cup 8oz","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1]],["keep cup 12oz","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,2,null,3]],["Airscapes large","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,2,1]],["Airscapes small","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1]],["Pods","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,6,4,19]],["T shirt","",null,[]],["Jumper","",null,[]],["Cap","",null,[]],["Ceramic Mug","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,2,null,1]],["Suzie June chai","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1]],["Suzie June others","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1,null,2]],["750ml Syrups","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1,1]],["knock box","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1,1]],["Milk Soy box","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1]],["Milk Tiger box","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,1]],["aeropress filters","",null,[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,2]]]};
+const RETAIL_COFFEES = [
+  ['22 Caliber', /\b22\s*cal/i], ['44 Caliber', /\b44\s*cal/i], ['Ak47 Blend', /\bak\s*-?\s*47/i], ['Bb Gun Decaf', /\bbb\s*gun|\bdecaf/i],
+  ['Colt Blend', /\bcolt\b/i], ['Single Origin', /single\s*origin/i], ['Special', /\bspecial\b/i]
+];
+const RETAIL_SIZES = [['9kg TIN', /\b9\s*kg/i], ['5kg TIN', /\b5\s*kg/i], ['1kg', /\b1\s*kg|\b1000\s*g/i], ['500g', /\b500\s*g|\b0?\.5\s*kg|half\s*kilo/i], ['250g', /\b250\s*g/i]];
+// Merch rows (same names as the spreadsheet). strong: counts wherever it's sold; otherwise only when Square's category looks like retail.
+const RETAIL_ITEMS = [
+  ['Keep cup 8oz', /keep\s*cup/i, /\b8\s*oz/i, true], ['keep cup 12oz', /keep\s*cup/i, /\b12\s*oz/i, true],
+  ['Airscapes large', /air\s*scape/i, /large|\blg\b|\bl\b|1\s*kg/i, true], ['Airscapes small', /air\s*scape/i, null, true],
+  ['Pods', /\bpods?\b|capsule/i, null, false], ['T shirt', /t[\s-]*shirt|\btee\b/i, null, true], ['Jumper', /jumper|hoodie|sweat|crew\s*neck/i, null, true],
+  ['Cap', /\bcaps?\b|\bhats?\b|beanie|trucker/i, null, false], ['Ceramic Mug', /\bmugs?\b/i, null, false],
+  ['Suzie June chai', /su[sz]ie\s*june/i, /chai/i, true], ['Suzie June others', /su[sz]ie\s*june/i, null, true],
+  ['750ml Syrups', /syrup/i, null, false], ['knock box', /knock\s*box/i, null, true], ['Milk Soy box', /\bsoy\b/i, null, false],
+  ['Milk Tiger box', /\btiger\b/i, null, true], ['aeropress filters', /aero\s*press|filter\s*papers?/i, null, true]
+];
+const RETAIL_CAT_RE = /retail|merch|beans?\b|bags?\b|take\s*home|whole\s*bean|ground\s*coffee|pods?|syrup|apparel|cloth|gift|grocer|shelf|keep\s*cup/i;
+const RETAIL_VENUES = [['guncotton', 'CAFÉ'], ['doughgirlz', 'CART/DG']];
+
+// One sold line → which spreadsheet row it belongs to (null = not retail).
+function retailRowFor(name, variation, category) {
+  const text = String(name || '') + ' ' + String(variation || ''), retailCat = RETAIL_CAT_RE.test(String(category || ''));
+  const coffee = RETAIL_COFFEES.find(([, rx]) => rx.test(text)), size = RETAIL_SIZES.find(([, rx]) => rx.test(text));
+  // Coffee only counts as a bag/tin when a size is on it (so a "single origin batch brew" drink isn't counted as retail).
+  if (coffee && (size || (retailCat && coffee[0] === 'Special'))) return coffee[0] + '|' + (size ? size[0] : '');
+  if (size && retailCat && !coffee) return 'Special|';   // a retail bag of something not on the list (e.g. a new blend) goes in Special
+  for (const [label, rx, sub, strong] of RETAIL_ITEMS) {
+    if (!rx.test(text) || (sub && !sub.test(text))) continue;
+    if (strong || retailCat) return label + '|';
+  }
+  return retailCat ? 'other|' + String(name || '').trim() + (variation && !/^regular$/i.test(variation) ? ' (' + String(variation).trim() + ')' : '') : null;
+}
+
+// A week of Square sales for one venue → { rows: {key: {qty, gross}}, cats: {category: qty} }. Finished weeks are stored for good.
+async function retailWeekFromSquare(env, venue, monday) {
+  const key = 'retailwk1:' + venue + ':' + monday, today = toBrisbane(new Date()).dateStr, sunday = addDaysStr(monday, 6);
+  const saved = await env.TOKENS.get(key); if (saved) return JSON.parse(saved);
+  const out = { rows: {}, cats: {}, days: 0 };
+  const days = listDates(monday, sunday).filter((d) => d <= today && d >= SQUARE_NEW_FROM);
+  const lines = [];
+  for (const d of days) {
+    const acct = sqAcctFor(d), ids = await squareLocationIds(env, venue, acct);
+    if (!ids.length || !sqToken(env, acct)) continue;
+    const orders = await squareDayOrders(env, ids, d + 'T00:00:00+10:00', d + 'T23:59:59+10:00', acct);
+    orders.forEach((o) => (o.line_items || []).forEach((li) => lines.push({ li, acct })));
+    out.days++;
+  }
+  for (const acct of ['old', 'new']) {
+    const mine = lines.filter((x) => x.acct === acct), ids = [...new Set(mine.map((x) => x.li.catalog_object_id).filter(Boolean))];
+    const cats = ids.length ? await squareCategoriesFor(env, ids, acct) : {};
+    mine.forEach(({ li }) => {
+      const c = (li.catalog_object_id && cats[li.catalog_object_id]) || {}, category = c.category || 'Uncategorised';
+      const qty = parseFloat(li.quantity) || 0, gross = ((li.total_money && li.total_money.amount) || 0) / 100;
+      const rk = retailRowFor(li.name || c.item, li.variation_name, category);
+      if (rk) {
+        const r = out.rows[rk] || (out.rows[rk] = { qty: 0, gross: 0 }); r.qty += qty; r.gross += gross;
+        out.cats[category] = (out.cats[category] || 0) + qty;
+      }
+    });
+  }
+  Object.values(out.rows).forEach((r) => { r.gross = Math.round(r.gross * 100) / 100; });
+  if (sunday < today) await env.TOKENS.put(key, JSON.stringify(out));   // finished week: keep it forever
+  return out;
+}
+
+// Everything the spreadsheet needs, from the first spreadsheet week to `lastMonday`.
+async function buildRetailData(env, lastMonday) {
+  const weeks = RETAIL_SEED.weeks.slice();
+  for (let w = RETAIL_SQUARE_FROM; w <= lastMonday; w = addDaysStr(w, 7)) weeks.push(w);
+  const sqWeeks = weeks.filter((w) => w >= RETAIL_SQUARE_FROM);
+  const venues = [];
+  for (const [venue, title] of RETAIL_VENUES) {
+    // Rows: the spreadsheet's own rows (in its order), then merch rows it didn't have for this venue, then anything new Square sold.
+    const seedRows = RETAIL_SEED[venue] || [], rows = [], byKey = {};
+    const addRow = (name, size, cost) => { const k = name + '|' + size; if (!byKey[k]) { byKey[k] = { name, size, cost: cost == null ? null : cost, vals: new Array(weeks.length).fill(null), gross: new Array(weeks.length).fill(null) }; rows.push(byKey[k]); } return byKey[k]; };
+    seedRows.forEach(([name, size, cost, vals]) => { const r = addRow(name, size, cost); vals.forEach((v, i) => { if (v != null) r.vals[i] = v; }); });
+    RETAIL_ITEMS.forEach(([label]) => addRow(label, '', null));
+    const weekData = [];
+    for (const w of sqWeeks) weekData.push(await retailWeekFromSquare(env, venue, w));
+    const others = {};
+    sqWeeks.forEach((w, j) => {
+      const i = weeks.indexOf(w), wd = weekData[j];
+      Object.entries(wd.rows).forEach(([k, v]) => {
+        if (k.startsWith('other|')) { (others[k] = others[k] || []).push([i, v]); return; }
+        const [n, s] = k.split('|'), r = byKey[k] || addRow(n, s, null);
+        r.vals[i] = (r.vals[i] || 0) + v.qty; r.gross[i] = (r.gross[i] || 0) + v.gross;
+      });
+      rows.forEach((r) => { if (r.vals[i] == null) r.vals[i] = 0; });   // a counted week shows 0, not blank
+    });
+    const otherRows = Object.keys(others).sort().map((k) => { const r = { name: k.slice(6), size: '', cost: null, other: true, vals: new Array(weeks.length).fill(null), gross: new Array(weeks.length).fill(null) }; others[k].forEach(([i, v]) => { r.vals[i] = v.qty; r.gross[i] = v.gross; }); return r; });
+    venues.push({ venue, title, rows, otherRows, last: weekData[weekData.length - 1] || null });
+  }
+  return { weeks, sqFrom: weeks.indexOf(RETAIL_SQUARE_FROM), venues };
+}
+const retailWeekLabel = (monday) => {
+  const a = new Date(monday + 'T00:00:00Z'), b = new Date(addDaysStr(monday, 6) + 'T00:00:00Z'), m = (d) => d.toLocaleDateString('en-AU', { month: 'short', timeZone: 'UTC' });
+  return a.getUTCDate() + (m(a) !== m(b) ? ' ' + m(a) : '') + ' - ' + b.getUTCDate() + ' ' + m(b) + ' ' + String(b.getUTCFullYear()).slice(2);
+};
+
+/* ---- a small Excel (.xlsx) writer: inline strings, a few styles, formulas, frozen panes, stored (uncompressed) zip ---- */
+const XL_CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function xlCrc(bytes) { let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i++) c = XL_CRC[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function xlZip(files) {   // files: [[name, string]]
+  const enc = new TextEncoder(), parts = [], central = []; let offset = 0;
+  const u16 = (n) => [n & 255, (n >>> 8) & 255], u32 = (n) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
+  for (const [name, text] of files) {
+    const nb = enc.encode(name), data = enc.encode(text), crc = xlCrc(data);
+    const head = [...u32(0x04034b50), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nb.length), ...u16(0)];
+    parts.push(new Uint8Array(head), nb, data);
+    central.push([...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nb.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(offset)], nb);
+    offset += head.length + nb.length + data.length;
+  }
+  let cSize = 0; const cParts = []; for (let i = 0; i < central.length; i += 2) { const h = new Uint8Array(central[i]); cParts.push(h, central[i + 1]); cSize += h.length + central[i + 1].length; }
+  const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(cSize), ...u32(offset), ...u16(0)]);
+  const all = [...parts, ...cParts, end], out = new Uint8Array(all.reduce((t, p) => t + p.length, 0)); let p = 0; all.forEach((a) => { out.set(a, p); p += a.length; });
+  return out;
+}
+const xlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
+const xlCol = (n) => { let s = ''; n++; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };   // 0 → A
+// Styles: 0 normal · 1 bold · 2 header (bold, grey, border) · 3 section title (bold, big, dark fill, white) · 4 money · 5 bold money (total row)
+// 6 number · 7 bold number (total row) · 8 grey italic note · 9 Square week header (bold, green) · 10 "other" item name (italic)
+const XL_STYLES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+  '<numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="0.##"/></numFmts>' +
+  '<fonts count="5"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><i/><sz val="10"/><color rgb="FF6B7280"/><name val="Calibri"/></font><font><i/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+  '<fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE5E7EB"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F2937"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD1FAE5"/></patternFill></fill></fills>' +
+  '<borders count="2"><border/><border><bottom style="thin"><color rgb="FF9CA3AF"/></bottom></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+  '<cellXfs count="11"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"></xf><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"></xf><xf numFmtId="164" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"></xf><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="165" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"></xf><xf numFmtId="0" fontId="1" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf><xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1"></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+function xlSheet(rows, opts) {   // rows: array of arrays of cells: null | number | string | {v, s, f}
+  opts = opts || {};
+  const cell = (c, r, x) => {
+    if (x == null || x === '') return '';
+    const o = (typeof x === 'object') ? x : { v: x }, ref = xlCol(c) + (r + 1), s = o.s ? ' s="' + o.s + '"' : '';
+    if (o.f) return '<c r="' + ref + '"' + s + '><f>' + xlEsc(o.f) + '</f></c>';
+    if (o.v == null || o.v === '') return o.s ? '<c r="' + ref + '"' + s + '/>' : '';
+    if (typeof o.v === 'number') return '<c r="' + ref + '"' + s + '><v>' + o.v + '</v></c>';
+    return '<c r="' + ref + '"' + s + ' t="inlineStr"><is><t xml:space="preserve">' + xlEsc(o.v) + '</t></is></c>';
+  };
+  const cols = (opts.widths || []).map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('');
+  const pane = opts.freeze ? '<pane xSplit="' + opts.freeze[0] + '" ySplit="' + opts.freeze[1] + '" topLeftCell="' + xlCol(opts.firstCol != null ? opts.firstCol : opts.freeze[0]) + (opts.freeze[1] + 1) + '" activePane="' + (opts.freeze[1] ? 'bottomRight' : 'topRight') + '" state="frozen"/>' : '';
+  const scroll = opts.scrollTo ? ' topLeftCell="A1"' : '';
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"' + scroll + '>' + pane + '</sheetView></sheetViews>' +
+    (cols ? '<cols>' + cols + '</cols>' : '') + '<sheetData>' + rows.map((row, r) => '<row r="' + (r + 1) + '"' + (opts.heights && opts.heights[r] ? ' ht="' + opts.heights[r] + '" customHeight="1"' : '') + '>' + (row || []).map((x, c) => cell(c, r, x)).join('') + '</row>').join('') + '</sheetData>' +
+    (opts.merges && opts.merges.length ? '<mergeCells count="' + opts.merges.length + '">' + opts.merges.map((m) => '<mergeCell ref="' + m + '"/>').join('') + '</mergeCells>' : '') + '</worksheet>';
+}
+function xlWorkbook(sheets) {   // sheets: [[name, sheetXml]]
+  const ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+    sheets.map((s, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>';
+  const rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+  const wb = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' +
+    sheets.map((s, i) => '<sheet name="' + xlEsc(s[0]) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>';
+  const wbRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    sheets.map((s, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') +
+    '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
+  return xlZip([['[Content_Types].xml', ct], ['_rels/.rels', rels], ['xl/workbook.xml', wb], ['xl/_rels/workbook.xml.rels', wbRels], ['xl/styles.xml', XL_STYLES], ...sheets.map((s, i) => ['xl/worksheets/sheet' + (i + 1) + '.xml', s[1]])]);
+}
+
+// The workbook: sheet 1 = every week (like the spreadsheet), sheet 2 = last week in detail with sales $.
+function renderRetailXlsx(data, lastMonday) {
+  const W = data.weeks, first = 3, rows = [], merges = [], heights = {};
+  const hdr = (title) => {
+    rows.push([{ v: title, s: 3 }, { v: '', s: 3 }, { v: '', s: 3 }]); merges.push('A' + rows.length + ':C' + rows.length);
+    rows.push([{ v: 'Item', s: 2 }, { v: 'Size', s: 2 }, { v: 'Cost $', s: 2 }, ...W.map((w, i) => ({ v: retailWeekLabel(w), s: i >= data.sqFrom ? 9 : 2 }))]); heights[rows.length - 1] = 30;
+  };
+  data.venues.forEach((v, vi) => {
+    if (vi) rows.push([], []);
+    hdr(v.title);
+    const top = rows.length + 1;
+    const rowOut = (r, italic) => [{ v: r.name, s: italic ? 10 : 0 }, r.size || null, r.cost == null ? null : { v: r.cost, s: 4 }, ...r.vals.map((x) => (x == null ? null : { v: x, s: 6 }))];
+    v.rows.forEach((r) => rows.push(rowOut(r)));
+    if (v.otherRows.length) { rows.push([{ v: 'Other retail items sold (not in the list above)', s: 8 }]); v.otherRows.forEach((r) => rows.push(rowOut(r, true))); }
+    const bottom = rows.length;
+    rows.push([{ v: 'Total items', s: 7 }, { v: '', s: 7 }, { v: '', s: 7 }, ...W.map((w, i) => ({ f: 'SUM(' + xlCol(first + i) + top + ':' + xlCol(first + i) + bottom + ')', s: 7 }))]);
+    rows.push([{ v: 'Total at cost $', s: 5 }, { v: '', s: 5 }, { v: '', s: 5 }, ...W.map((w, i) => ({ f: 'SUMPRODUCT($C' + top + ':$C' + bottom + ',' + xlCol(first + i) + top + ':' + xlCol(first + i) + bottom + ')', s: 5 }))]);
+  });
+  rows.push([], [{ v: 'Weeks run Monday to Sunday. Green week headings are counted automatically from Square sales; earlier weeks are from the original spreadsheet. Tins (9kg / 5kg) are the venues\' own coffee and aren\'t sold through the till, so they only show in the older weeks.', s: 8 }]);
+  const sheet1 = xlSheet(rows, { widths: [24, 9, 9, ...W.map(() => 10)], freeze: [3, 0], firstCol: Math.max(3, 3 + W.length - 10), merges, heights });   // opens showing the latest weeks
+  // Sheet 2: last week, every retail line with $.
+  const r2 = [[{ v: 'Retail sales · week of ' + retailWeekLabel(lastMonday), s: 3 }, { v: '', s: 3 }, { v: '', s: 3 }, { v: '', s: 3 }]]; const m2 = ['A1:D1'];
+  const li = W.indexOf(lastMonday);
+  data.venues.forEach((v) => {
+    r2.push([], [{ v: v.title, s: 1 }], [{ v: 'Item', s: 2 }, { v: 'Size', s: 2 }, { v: 'Qty', s: 2 }, { v: 'Sales $ (incl GST)', s: 2 }]);
+    const top = r2.length + 1;
+    [...v.rows, ...v.otherRows].filter((r) => li >= 0 && r.vals[li]).forEach((r) => r2.push([{ v: r.name, s: r.other ? 10 : 0 }, r.size || null, { v: r.vals[li], s: 6 }, r.gross[li] == null ? null : { v: r.gross[li], s: 4 }]));
+    if (r2.length + 1 === top) r2.push([{ v: 'No retail sales found for this week', s: 8 }]);
+    const bottom = r2.length;
+    r2.push([{ v: 'Total', s: 7 }, { v: '', s: 7 }, { f: 'SUM(C' + top + ':C' + bottom + ')', s: 7 }, { f: 'SUM(D' + top + ':D' + bottom + ')', s: 5 }]);
+  });
+  const sheet2 = xlSheet(r2, { widths: [34, 10, 8, 18], merges: m2 });
+  return xlWorkbook([['Retail by week', sheet1], ['Last week detail', sheet2]]);
+}
+
+async function sendRetailReport(env, monday, opts) {
+  opts = opts || {};
+  if (!emailMethod(env)) return { ok: false, error: 'No email sending is set up' };
+  const to = String(env.RETAIL_EMAIL_TO || env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean);
+  if (!to.length) return { ok: false, error: 'No recipients (RETAIL_EMAIL_TO / REPORT_EMAIL_TO)' };
+  const week = monday || lastWeekStart(), data = await buildRetailData(env, week), xlsx = renderRetailXlsx(data, week);
+  const li = data.weeks.indexOf(week);
+  const summary = data.venues.map((v) => {
+    const all = [...v.rows, ...v.otherRows].filter((r) => li >= 0 && r.vals[li]), qty = all.reduce((t, r) => t + r.vals[li], 0), gross = all.reduce((t, r) => t + (r.gross[li] || 0), 0);
+    const bags = all.filter((r) => /^(1kg|500g|250g)$/.test(r.size || '')).reduce((t, r) => t + r.vals[li], 0);
+    return '<tr><td style="padding:4px 12px 4px 0"><b>' + rEsc(P_VENUE_LABEL[v.venue] || v.title) + '</b></td><td style="padding:4px 12px">' + bags + ' bags of coffee</td><td style="padding:4px 12px">' + (qty - bags) + ' other retail items</td><td style="padding:4px 12px">$' + gross.toFixed(2) + ' sales</td></tr>';
+  }).join('');
+  const html = '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1f2937;max-width:640px"><h2 style="margin:0 0 4px">Retail coffee &amp; merch · ' + rEsc(retailWeekLabel(week)) + '</h2>' +
+    '<p style="color:#6b7280;margin-top:0">Both venues, Monday to Sunday, from Square.</p><table style="border-collapse:collapse">' + summary + '</table>' +
+    '<p>The attached spreadsheet has every week so far (one column per week, like the coffee orders sheet), plus a second tab with last week\'s items and sales.</p></div>';
+  const filename = 'Retail-coffee-and-merch-to-' + addDaysStr(week, 6) + '.xlsx';
+  const sent = await sendEmailNow(env, { to, subject: (opts.test ? '[TEST] ' : '') + 'Retail coffee & merch · ' + retailWeekLabel(week), html, attachments: [{ filename, content: b64encode(xlsx) }] });
+  return { ok: sent.ok, error: sent.error || null, week, to, filename };
+}
+
 export default {
   // Once a week (see the cron time in wrangler.toml) the weekly report is emailed.
   async scheduled(event, env, ctx) {
@@ -2774,6 +2992,8 @@ export default {
         .catch(async (e) => { const msg = String(e && e.message || e).slice(0, 300); await env.TOKENS.put('people:last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: msg })); await failMail(msg); }));
       return;
     }
+    // Monday: the retail coffee & merch spreadsheet goes out too.
+    ctx.waitUntil(sendRetailReport(env, null).then((r) => env.TOKENS.put('retail:last', JSON.stringify({ at: new Date().toISOString(), ...r }))).catch((e) => env.TOKENS.put('retail:last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: String(e && e.message || e).slice(0, 300) }))));
     ctx.waitUntil(sendWeeklyReport(env, null).then((r) => env.TOKENS.put('report:last', JSON.stringify({ at: new Date().toISOString(), ...r }))).catch((e) => env.TOKENS.put('report:last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: String(e && e.message || e).slice(0, 300) }))));
   },
   async fetch(request, env) {
@@ -3157,6 +3377,36 @@ export default {
         const fields = ((d && d.data && d.data.__type && d.data.__type.fields) || []).map((f) => f.name + ': ' + typeStr(f.type));
         return json({ payRelated: fields.filter((f) => /pay|rate|hist|effect|version|wage|salar|award|level|commenc/i.test(f)), allFieldCount: fields.length });
       } catch (e) { return json({ error: String(e && e.message || e) }); }
+    }
+    // Weekly retail coffee & merch report. /retail-report = see a week on screen; .xlsx = download the spreadsheet; send = email it now.
+    if (path === '/retail-report.xlsx') {
+      if (!loggedIn) return Response.redirect(url.origin + '/', 302);
+      const wk = url.searchParams.get('week'), week = /^\d{4}-\d{2}-\d{2}$/.test(wk || '') ? mondayOf(wk) : lastWeekStart();
+      try { const bytes = renderRetailXlsx(await buildRetailData(env, week), week);
+        return new Response(bytes, { headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="Retail-coffee-and-merch-to-' + addDaysStr(week, 6) + '.xlsx"', 'Cache-Control': 'no-store' } }); }
+      catch (e) { return htmlResponse('<p style="font-family:Arial">Could not build it: ' + rEsc(String(e && e.message || e)) + '</p>'); }
+    }
+    if (path === '/api/send-retail-report') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      const wk = url.searchParams.get('week'), week = /^\d{4}-\d{2}-\d{2}$/.test(wk || '') ? mondayOf(wk) : lastWeekStart();
+      try { const r = await sendRetailReport(env, week, { test: url.searchParams.get('test') === '1' }); return json(r); } catch (e) { return json({ ok: false, error: String(e && e.message || e).slice(0, 300) }); }
+    }
+    if (path === '/retail-report') {
+      if (!loggedIn) return Response.redirect(url.origin + '/', 302);
+      const wk = url.searchParams.get('week'), week = /^\d{4}-\d{2}-\d{2}$/.test(wk || '') ? mondayOf(wk) : (mondayOf(toBrisbane(new Date()).dateStr));
+      try {
+        const venues = [];
+        for (const [venue, title] of RETAIL_VENUES) venues.push({ venue, title, w: await retailWeekFromSquare(env, venue, week) });
+        let last = null; try { last = JSON.parse(await env.TOKENS.get('retail:last') || 'null'); } catch (e) {}
+        const tbl = (v) => { const ent = Object.entries(v.w.rows).sort((a, b) => (a[0].startsWith('other|') - b[0].startsWith('other|')) || a[0].localeCompare(b[0]));
+          return '<h3>' + rEsc(P_VENUE_LABEL[v.venue]) + ' <span style="color:#6b7280;font-weight:normal;font-size:13px">(' + v.w.days + ' days counted)</span></h3>' + (ent.length ? '<table><tr><th>Spreadsheet row</th><th>Qty</th><th>Sales $</th></tr>' + ent.map(([k, x]) => '<tr' + (k.startsWith('other|') ? ' style="color:#92400e"' : '') + '><td>' + rEsc(k.startsWith('other|') ? 'Other: ' + k.slice(6) : k.replace('|', ' ').trim()) + '</td><td>' + x.qty + '</td><td>$' + x.gross.toFixed(2) + '</td></tr>').join('') + '</table>' : '<p style="color:#6b7280">No retail sales found.</p>') +
+            '<p style="color:#6b7280;font-size:12px">Square categories these came from: ' + rEsc(Object.entries(v.w.cats).map(([c, q]) => c + ' (' + q + ')').join(', ') || '—') + '</p>'; };
+        return htmlResponse('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Retail coffee &amp; merch</title><style>body{font-family:Arial,Helvetica,sans-serif;color:#1f2937;max-width:760px;margin:0 auto;padding:16px}table{border-collapse:collapse;width:100%}td,th{padding:5px 8px;border-bottom:1px solid #eee;text-align:left;font-size:14px}th{background:#f3f4f6}a.b{display:inline-block;background:#111827;color:#fff;padding:9px 14px;border-radius:8px;text-decoration:none;margin:4px 6px 4px 0}</style></head><body>' +
+          '<h2>Retail coffee &amp; merch · ' + rEsc(retailWeekLabel(week)) + '</h2><p><a href="/retail-report?week=' + addDaysStr(week, -7) + '">← previous week</a> · <a href="/retail-report?week=' + addDaysStr(week, 7) + '">next week →</a></p>' +
+          '<p><a class="b" href="/retail-report.xlsx">Download the spreadsheet (to last Sunday)</a><a class="b" href="#" onclick="this.textContent=\'Sending…\';fetch(\'/api/send-retail-report\').then(r=>r.json()).then(j=>{this.textContent=j.ok?\'Sent to \'+j.to.join(\', \'):\'Not sent: \'+j.error});return false">Email it now</a></p>' +
+          '<p style="color:#6b7280;font-size:13px">Brown rows are retail items that aren\'t on the spreadsheet\'s list yet. They still go in the spreadsheet under "Other retail items". It\'s emailed every Monday morning' + (last ? ' (last: ' + rEsc(String(last.at).slice(0, 10)) + (last.ok ? ', sent' : ', failed: ' + rEsc(last.error || '')) + ')' : '') + '.</p>' +
+          venues.map(tbl).join('') + '</body></html>');
+      } catch (e) { return htmlResponse('<p style="font-family:Arial">Could not load it: ' + rEsc(String(e && e.message || e)) + '</p>'); }
     }
     // Staff reminders (owner view). Preview: who's coming up and what would be emailed today (sends nothing).
     if (path === '/api/people-reminders') {
