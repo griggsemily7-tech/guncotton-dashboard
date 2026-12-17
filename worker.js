@@ -3002,7 +3002,7 @@ const ORDER_SEED = [
   ['Takeaway & paper', ['Detpak paper bags', 'Kraft paper bags, medium, twisted handle', 'Snack boxes (Future Friendly, regular)', 'Burger boxes (Future Friendly)', 'Luncheon napkins (1 ply, quarter fold)', 'Kraft slimline hand towels', 'Till rolls (Paper Master TRR80P)']]
 ];
 // Suppliers and who supplies what (from Emily, Dec 2026). Restoke suppliers are emailed directly from the ordering page.
-const ORDER_SEED_VER = 5;
+const ORDER_SEED_VER = 6;
 // Not ordered from this page: chai dust comes from the cafe; Lactalis milk is a standing order that isn't adjusted.
 const ORDER_REMOVED_ITEMS = ['the-fresh-chai-co-chai-dust', 'full-cream-milk', 'equal', 'wooden-spoons-16cm', 'wooden-forks-16cm', 'wooden-knives-16cm'], ORDER_REMOVED_SUPPLIERS = ['lactalis'];
 const ORDER_SEED_SUPPLIERS = [
@@ -3029,7 +3029,7 @@ const ORDER_SEED_MAP = (() => {
 // What staff count (and order) each item in. Groups first, then a few item-specific ones.
 const ORDER_SEED_UNITS = { 'Milk alternatives': 'cartons', 'Cold drinks (fridge)': 'bottles/cans', 'Cups, lids & straws': 'cartons', 'Takeaway & paper': 'cartons',
   'Cleaning & hygiene': 'each', 'Tea & chai': 'each', 'Syrups, sugar & extras': 'each' };
-const ORDER_SEED_ITEM_UNITS = { 'blue-cloths': 'packs', 'pink-cloths': 'packs', 'sponges': 'packs', 'bin-bags': 'packs', 'tiny-bin-bags': 'packs', 'vanilla-syrup': 'bottles', 'caramel-syrup': 'bottles', 'hazelnut-syrup': 'bottles' };
+const ORDER_SEED_ITEM_UNITS = { 'blue-cloths': 'packs', 'pink-cloths': 'packs', 'sponges': 'each', 'bin-bags': 'packs', 'tiny-bin-bags': 'packs', 'vanilla-syrup': 'bottles', 'caramel-syrup': 'bottles', 'hazelnut-syrup': 'bottles' };
 const orderSeedUnit = (id, cat) => ORDER_SEED_ITEM_UNITS[id] || ORDER_SEED_UNITS[cat] || '';
 const orderSeedSupplier = (s) => ({ id: s.id, name: s.name, how: s.how, email: s.email || '', phone: s.phone || '', url: s.url || '', contact: s.contact || '', account: s.account || '', days: s.days || '', live: false });
 const orderId = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
@@ -3059,6 +3059,7 @@ async function getOrderConfig(env) {
     // Units: fill in any that are blank (one already typed in setup is kept).
     const seedCat = {}; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => { seedCat[orderId(n)] = cat; }));
     c.items.forEach((it) => { if (!it.unit) it.unit = orderSeedUnit(it.id, seedCat[it.id] || it.cat); });
+    if ((c.seedVer || 0) < 6) c.items.forEach((it) => { if (it.id === 'sponges' && it.unit === 'packs') it.unit = 'each'; });   // sponges are counted one by one
     c.seedVer = ORDER_SEED_VER; await env.TOKENS.put('order:config', JSON.stringify(c));
   }
   return c;
