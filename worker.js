@@ -3002,7 +3002,7 @@ const ORDER_SEED = [
   ['Takeaway & paper', ['Detpak paper bags', 'Kraft paper bags, medium, twisted handle', 'Snack boxes (Future Friendly, regular)', 'Burger boxes (Future Friendly)', 'Luncheon napkins (1 ply, quarter fold)', 'Kraft slimline hand towels', 'Till rolls (Paper Master TRR80P)']]
 ];
 // Suppliers and who supplies what (from Emily, Dec 2026). Restoke suppliers are emailed directly from the ordering page.
-const ORDER_SEED_VER = 7;
+const ORDER_SEED_VER = 8;
 // Not ordered from this page: chai dust comes from the cafe; Lactalis milk is a standing order that isn't adjusted.
 const ORDER_REMOVED_ITEMS = ['the-fresh-chai-co-chai-dust', 'full-cream-milk', 'equal', 'wooden-spoons-16cm', 'wooden-forks-16cm', 'wooden-knives-16cm'], ORDER_REMOVED_SUPPLIERS = ['lactalis'];
 const ORDER_SEED_SUPPLIERS = [
@@ -3029,12 +3029,24 @@ const ORDER_SEED_MAP = (() => {
 // What staff count (and order) each item in. Groups first, then a few item-specific ones.
 const ORDER_SEED_UNITS = { 'Milk alternatives': 'cartons', 'Cold drinks (fridge)': 'bottles/cans', 'Cups, lids & straws': 'cartons', 'Takeaway & paper': 'cartons',
   'Cleaning & hygiene': 'each', 'Tea & chai': 'each', 'Syrups, sugar & extras': 'each' };
-const ORDER_SEED_ITEM_UNITS = { 'blue-cloths': 'packs', 'pink-cloths': 'packs', 'sponges': 'each', 'bin-bags': 'packs', 'tiny-bin-bags': 'packs', 'vanilla-syrup': 'bottles', 'caramel-syrup': 'bottles', 'hazelnut-syrup': 'bottles' };
+const ORDER_SEED_ITEM_UNITS = { 'blue-cloths': 'packs', 'pink-cloths': 'packs', 'sponges': 'each', 'bin-bags': 'packs', 'tiny-bin-bags': 'packs', 'kraft-slimline-hand-towels': 'packets', 'vanilla-syrup': 'bottles', 'caramel-syrup': 'bottles', 'hazelnut-syrup': 'bottles' };
+// The supplier's exact product name & size (from Emily's list), shown on the approval page and used in the supplier's email.
+const ORDER_SEED_PRODUCTS = {
+  'Kraft slimline hand towels': 'Future Friendly Kraft slimline hand towels', 'Luncheon napkins (1 ply, quarter fold)': 'Luncheon napkin 1 ply quarter fold',
+  'BC-6 Gun Cotton 6oz BioCups (230ml)': 'BC-6-GUN-COTTON-V2 230ml/6oz single wall BioCups', 'Till rolls (Paper Master TRR80P)': 'Paper Master TRR80P till rolls',
+  'Betaeco sipper lids (RPET U-shape)': 'Betaeco sipper lid RPET U-Shape cups', '12oz cold cups (Betaeco RPET U-shape)': 'Betaeco RPET U-Shape cup 12oz cold cups',
+  'Snack boxes (Future Friendly, regular)': 'Future Friendly paper board regular snack box', 'Burger boxes (Future Friendly)': 'Future Friendly burger box',
+  'Kraft paper bags, medium, twisted handle': 'Kraft paper bags plain medium twisted paper handle', '80mm hot cup lids (white)': '80mm hot paper cup lids white',
+  '4oz single wall cups': '4oz aqueous coated single wall cup', 'Cococoast coconut water 550ml': 'Cococoast natural coconut water 550ml',
+  'Cococoast coconut water 1.25L': 'Cococoast natural coconut water 1.25L', 'Lightly sparkling mineral water': 'Lightly sparkling pure natural Australian mineral water',
+  'Happy Happy Soy Boy': 'Happy Happy Soy Boy soy milk', 'Madame Tiger barista tiger nut milk': 'Madame Tiger barista tiger nut milk'
+};
+const orderSeedProduct = (id) => { const n = Object.keys(ORDER_SEED_PRODUCTS).find((k) => orderId(k) === id); return n ? ORDER_SEED_PRODUCTS[n] : ''; };
 const orderSeedUnit = (id, cat) => ORDER_SEED_ITEM_UNITS[id] || ORDER_SEED_UNITS[cat] || '';
 const orderSeedSupplier = (s) => ({ id: s.id, name: s.name, how: s.how, email: s.email || '', phone: s.phone || '', url: s.url || '', contact: s.contact || '', account: s.account || '', days: s.days || '', live: false });
 const orderId = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
 function orderDefaultConfig() {
-  const items = []; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => items.push({ id: orderId(n), name: n, cat, unit: orderSeedUnit(orderId(n), cat), orderUnit: cat === 'Cold drinks (fridge)' ? 'cartons' : '', pack: null, par: null, supplier: ORDER_SEED_MAP[orderId(n)] || '' })));
+  const items = []; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => items.push({ id: orderId(n), name: n, cat, unit: orderSeedUnit(orderId(n), cat), orderUnit: (cat === 'Cold drinks (fridge)' || orderId(n) === 'kraft-slimline-hand-towels') ? 'cartons' : '', pack: null, product: orderSeedProduct(orderId(n)), par: null, supplier: ORDER_SEED_MAP[orderId(n)] || '' })));
   return { items, suppliers: ORDER_SEED_SUPPLIERS.map(orderSeedSupplier), notify: '', updated: null, seedVer: ORDER_SEED_VER };
 }
 async function getOrderConfig(env) {
@@ -3060,6 +3072,10 @@ async function getOrderConfig(env) {
     const seedCat = {}; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => { seedCat[orderId(n)] = cat; }));
     c.items.forEach((it) => { if (!it.unit) it.unit = orderSeedUnit(it.id, seedCat[it.id] || it.cat); });
     if ((c.seedVer || 0) < 6) c.items.forEach((it) => { if (it.id === 'sponges' && it.unit === 'packs') it.unit = 'each'; });   // sponges are counted one by one
+    if ((c.seedVer || 0) < 8) c.items.forEach((it) => {   // product names; hand towels counted in packets, ordered in cartons
+      if (!it.product) it.product = orderSeedProduct(it.id);
+      if (it.id === 'kraft-slimline-hand-towels') { if (!it.unit || it.unit === 'cartons') it.unit = 'packets'; if (!it.orderUnit) it.orderUnit = 'cartons'; }
+    });
     if ((c.seedVer || 0) < 7) c.items.forEach((it) => { if (seedCat[it.id] === 'Cold drinks (fridge)' && !it.orderUnit) it.orderUnit = 'cartons'; });   // drinks: count bottles, order cartons
     c.seedVer = ORDER_SEED_VER; await env.TOKENS.put('order:config', JSON.stringify(c));
   }
@@ -3103,7 +3119,7 @@ async function orderLearned(env) {
 // Staff press Send → the order is saved as "waiting for approval" and the manager gets an email with an Approve button
 // (and a link to change amounts). Suppliers are only emailed once it's approved. Website suppliers (Markris) are listed to enter by hand.
 const orderWhen = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
-const orderTable = (ls) => '<table style="border-collapse:collapse;font-size:14px">' + ls.map((l) => '<tr><td style="padding:4px 14px 4px 0;border-bottom:1px solid #eee">' + rEsc(l.it.name) + '</td><td style="padding:4px 0;border-bottom:1px solid #eee"><b>' + l.qty + '</b> ' + rEsc(orderUnitOf(l.it, l.qty)) + '</td></tr>').join('') + '</table>';
+const orderTable = (ls, forSupplier) => '<table style="border-collapse:collapse;font-size:14px">' + ls.map((l) => '<tr><td style="padding:4px 14px 4px 0;border-bottom:1px solid #eee">' + (forSupplier ? rEsc(l.it.product || l.it.name) : rEsc(l.it.name) + (l.it.product && l.it.product !== l.it.name ? '<div style="color:#6b7280;font-size:12px">' + rEsc(l.it.product) + '</div>' : '')) + '</td><td style="padding:4px 0;border-bottom:1px solid #eee"><b>' + l.qty + '</b> ' + rEsc(orderUnitOf(l.it, l.qty)) + '</td></tr>').join('') + '</table>';
 async function orderApproveToken(env, id) { return hmacB64(await getSessionKey(env), 'order-approve.' + id); }
 const orderCopyTo = (env, cfg) => String(cfg.notify || env.DG_PEOPLE_EMAIL_TO || env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean);
 function orderGroups(cfg, rawLines) {
@@ -3152,9 +3168,9 @@ async function approveOrder(env, id, edits, cancel) {   // manager presses Appro
   if (!lines.length) return { ok: false, error: 'Every amount is 0. Use Cancel instead if you don\'t want to order anything.' };
   const when = orderWhen(toBrisbane(new Date()).dateStr), results = [], manual = [];
   for (const k of keys) {
-    const s = sup[k], ls = groups[k], list = ls.map((l) => [l.qty, orderUnitOf(l.it, l.qty), l.it.name].filter(Boolean).join(' '));
+    const s = sup[k], ls = groups[k], list = ls.map((l) => [l.qty, orderUnitOf(l.it, l.qty), l.it.product || l.it.name].filter(Boolean).join(' '));
     if (s && s.how === 'email' && s.email && emailMethod(env)) {
-      const html = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937">Hi ' + rEsc(s.contact || s.name) + ',<br><br>Please send the following to <b>Doughgirlz Bakehouse</b>' + (s.account ? ' (account ' + rEsc(s.account) + ')' : '') + ':<br><br>' + orderTable(ls) + (p.note ? '<p>Note: ' + rEsc(p.note) + '</p>' : '') + '<p>Thank you!<br>Doughgirlz Bakehouse, Gun Cotton Coffee</p></div>';
+      const html = '<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937">Hi ' + rEsc(s.contact || s.name) + ',<br><br>Please send the following to <b>Doughgirlz Bakehouse</b>' + (s.account ? ' (account ' + rEsc(s.account) + ')' : '') + ':<br><br>' + orderTable(ls, true) + (p.note ? '<p>Note: ' + rEsc(p.note) + '</p>' : '') + '<p>Thank you!<br>Doughgirlz Bakehouse, Gun Cotton Coffee</p></div>';
       const r = await sendEmailNow(env, { to: String(s.email).split(/[,;\s]+/).filter(Boolean), subject: 'Order from Doughgirlz Bakehouse · ' + when, html, attachments: [] });
       results.push({ supplier: s.name, ok: r.ok, status: r.ok ? 'Emailed to ' + s.email : 'Email to ' + s.email + ' FAILED (' + (r.error || '') + '). Please order these yourself', lines: list });
     } else manual.push({ supplier: s ? s.name : 'No supplier set', how: !s ? 'Order these yourself' : s.how === 'website' ? 'Enter these on their website' : s.how === 'phone' ? 'Phone ' + (s.phone || '(no number saved)') : 'No email saved: order these yourself', url: s && s.how === 'website' ? s.url || null : null, lines: list });
@@ -3184,7 +3200,7 @@ function done(j){var h='<h1>'+(j.cancelled?'Order cancelled':'Order approved ✓
   (j.manual||[]).forEach(function(m){h+='<div class="card" style="padding:12px;margin:10px 0"><b>'+esc(m.supplier)+'</b>: '+esc(m.how)+(m.url?' · <a href="'+esc(m.url)+'" target="_blank">open website</a>':'')+'<div style="margin-top:6px">'+m.lines.map(esc).join('<br>')+'</div></div>'});
   document.getElementById('main').innerHTML=h}
 function draw(){var h='<h1>Approve Doughgirlz order</h1><p class="muted">Counted by <b>'+esc(D.by)+'</b> on '+esc(D.when)+(D.note?'<br>Note: '+esc(D.note):'')+'</p><p class="muted">Change any amount (0 = leave it off), then press Approve. Suppliers with an email get their order straight away.</p>';
-  D.groups.forEach(function(g){h+='<div class="cat">'+esc(g.supplier)+'</div><div class="muted" style="margin:-2px 0 6px">'+esc(g.how)+'</div><div class="card">';g.lines.forEach(function(l){h+='<div class="it"><div class="nm"><b>'+esc(l.name)+'</b><div>'+esc(l.unit)+'</div></div><div class="box"><label>Order</label><input class="n o" inputmode="decimal" data-id="'+esc(l.id)+'" value="'+esc(l.qty)+'"></div></div>'});h+='</div>'});
+  D.groups.forEach(function(g){h+='<div class="cat">'+esc(g.supplier)+'</div><div class="muted" style="margin:-2px 0 6px">'+esc(g.how)+'</div><div class="card">';g.lines.forEach(function(l){h+='<div class="it"><div class="nm"><b>'+esc(l.name)+'</b>'+(l.product&&l.product!==l.name?'<div style="color:#111827;font-size:13px">'+esc(l.product)+'</div>':'')+'<div>in '+esc(l.unit)+'</div></div><div class="box"><label>Order</label><input class="n o" inputmode="decimal" data-id="'+esc(l.id)+'" value="'+esc(l.qty)+'"></div></div>'});h+='</div>'});
   h+='<div style="display:flex;gap:10px;margin-top:16px"><button class="g" id="cx" style="flex:1">Cancel order</button><button id="ok" style="flex:2;background:#059669">Approve &amp; send to suppliers</button></div>';
   document.getElementById('main').innerHTML=h;document.getElementById('ok').onclick=function(){go(false)};document.getElementById('cx').onclick=function(){if(confirm('Cancel this order? Nothing will be sent.'))go(true)}}
 function go(cancel){var lines=[].map.call(document.querySelectorAll('input[data-id]'),function(i){return {id:i.getAttribute('data-id'),qty:i.value===''?0:i.value}});
@@ -3198,7 +3214,7 @@ async function orderPendingView(env, id) {
   const p = JSON.parse(await env.TOKENS.get('order:pending:' + id) || 'null'); if (!p) return { ok: false, error: 'This order wasn\'t found (approval links last 30 days).' };
   const cfg = await getOrderConfig(env), { groups, keys, sup } = orderGroups(cfg, p.lines);
   return { ok: true, status: p.status, results: p.results || [], manual: p.manual || [], by: p.by, note: p.note, when: orderWhen(p.date),
-    groups: keys.map((k) => { const s = sup[k]; return { supplier: s ? s.name : 'No supplier set', how: !s ? 'Order these yourself' : s.how === 'email' ? (s.email ? 'Emailed to ' + s.email : 'No email saved') : s.how === 'website' ? 'Enter on their website after approving' : 'Phone order', lines: groups[k].map((l) => ({ id: l.it.id, name: l.it.name, qty: l.qty, unit: orderUnitOf(l.it, 2) })) }; }) };
+    groups: keys.map((k) => { const s = sup[k]; return { supplier: s ? s.name : 'No supplier set', how: !s ? 'Order these yourself' : s.how === 'email' ? (s.email ? 'Emailed to ' + s.email : 'No email saved') : s.how === 'website' ? 'Enter on their website after approving' : 'Phone order', lines: groups[k].map((l) => ({ id: l.it.id, name: l.it.name, product: l.it.product || '', qty: l.qty, unit: orderUnitOf(l.it, 2) })) }; }) };
 }
 
 const ORDER_CSS = 'body{font-family:-apple-system,Segoe UI,Arial,sans-serif;margin:0;background:#f8fafc;color:#111827}.w{max-width:760px;margin:0 auto;padding:14px 14px 110px}h1{font-size:22px;margin:4px 0}' +
@@ -3295,8 +3311,8 @@ function drawSup(){var h='<tr><th>Supplier</th><th>How you order</th><th>Email</
   ['email','phone','url','contact','account','days'].map(function(k){return '<td><input data-s="'+i+'" data-k="'+k+'" value="'+esc(s[k]||'')+'"></td>'}).join('')+'<td><button class="x" data-dels="'+i+'">×</button></td></tr>'});
   document.getElementById('sup').innerHTML=h;drawItems()}
 function drawItems(){var q=document.getElementById('q').value.toLowerCase(),opts='<option value="">— none yet —</option>'+C.suppliers.map(function(s){return '<option value="'+esc(s.id)+'">'+esc(s.name||'(unnamed)')+'</option>'}).join('');
-  var h='<tr><th style="min-width:220px">Item</th><th>Group</th><th>Count in</th><th>Order in</th><th style="width:70px">How many in one</th><th style="width:70px">Keep</th><th>Supplier</th><th></th></tr>';
-  C.items.forEach(function(it,i){if(q&&it.name.toLowerCase().indexOf(q)<0)return;h+='<tr><td><input data-i="'+i+'" data-k="name" value="'+esc(it.name)+'"></td><td><input list="cats" data-i="'+i+'" data-k="cat" value="'+esc(it.cat)+'"></td><td><input data-i="'+i+'" data-k="unit" value="'+esc(it.unit||'')+'" placeholder="e.g. cartons"></td><td><input data-i="'+i+'" data-k="orderUnit" value="'+esc(it.orderUnit||'')+'" placeholder="same"></td><td><input data-i="'+i+'" data-k="pack" inputmode="decimal" value="'+(it.pack==null?'':it.pack)+'" placeholder="—"></td><td><input data-i="'+i+'" data-k="par" inputmode="decimal" value="'+(it.par==null?'':it.par)+'" placeholder="'+(L[it.id]?'~'+L[it.id].keep:'')+'" title="'+(L[it.id]?'Learned from counts: about '+L[it.id].perWeek+' used a week. Leave blank to use the learned amount.':'')+'"></td><td><select data-i="'+i+'" data-k="supplier">'+opts.replace('value="'+esc(it.supplier)+'"','value="'+esc(it.supplier)+'" selected')+'</select></td><td><button class="x" data-deli="'+i+'">×</button></td></tr>'});
+  var h='<tr><th style="min-width:200px">Item</th><th style="min-width:220px">Supplier\'s product name &amp; size</th><th>Group</th><th>Count in</th><th>Order in</th><th style="width:70px">How many in one</th><th style="width:70px">Keep</th><th>Supplier</th><th></th></tr>';
+  C.items.forEach(function(it,i){if(q&&it.name.toLowerCase().indexOf(q)<0)return;h+='<tr><td><input data-i="'+i+'" data-k="name" value="'+esc(it.name)+'"></td><td><input data-i="'+i+'" data-k="product" value="'+esc(it.product||'')+'" placeholder="e.g. Wild One Apple Juice 300ml x 24"></td><td><input list="cats" data-i="'+i+'" data-k="cat" value="'+esc(it.cat)+'"></td><td><input data-i="'+i+'" data-k="unit" value="'+esc(it.unit||'')+'" placeholder="e.g. cartons"></td><td><input data-i="'+i+'" data-k="orderUnit" value="'+esc(it.orderUnit||'')+'" placeholder="same"></td><td><input data-i="'+i+'" data-k="pack" inputmode="decimal" value="'+(it.pack==null?'':it.pack)+'" placeholder="—"></td><td><input data-i="'+i+'" data-k="par" inputmode="decimal" value="'+(it.par==null?'':it.par)+'" placeholder="'+(L[it.id]?'~'+L[it.id].keep:'')+'" title="'+(L[it.id]?'Learned from counts: about '+L[it.id].perWeek+' used a week. Leave blank to use the learned amount.':'')+'"></td><td><select data-i="'+i+'" data-k="supplier">'+opts.replace('value="'+esc(it.supplier)+'"','value="'+esc(it.supplier)+'" selected')+'</select></td><td><button class="x" data-deli="'+i+'">×</button></td></tr>'});
   document.getElementById('items').innerHTML=h;var cs={};C.items.forEach(function(it){cs[it.cat]=1});document.getElementById('cats').innerHTML=Object.keys(cs).map(function(c){return '<option value="'+esc(c)+'">'}).join('')}
 document.addEventListener('input',function(e){var t=e.target,k=t.getAttribute('data-k');if(!k)return;var v=t.type==='checkbox'?t.checked:t.value;
   if(t.hasAttribute('data-s')){C.suppliers[+t.getAttribute('data-s')][k]=v;if(k==='name')drawItems()}else if(t.hasAttribute('data-i')){var it=C.items[+t.getAttribute('data-i')];it[k]=(k==='par'||k==='pack')?(v===''?null:parseFloat(v)):v}dirty()});
@@ -3324,7 +3340,7 @@ function cleanOrderConfig(b) {
   const items = (Array.isArray(b.items) ? b.items : []).slice(0, 400).map((it) => {
     const name = orderStr(it.name, 100); if (!name) return null;
     let id = /^[a-z0-9-]{1,48}$/.test(it.id || '') ? it.id : orderId(name); while (seen.has(id)) id = id.slice(0, 44) + '-' + Math.random().toString(36).slice(2, 5); seen.add(id);
-    return { id, name, cat: orderStr(it.cat, 50) || 'Other', unit: orderStr(it.unit, 40), orderUnit: orderStr(it.orderUnit, 30), pack: orderNum(it.pack) > 0 ? orderNum(it.pack) : null, par: orderNum(it.par), supplier: supIds.has(it.supplier) ? it.supplier : '' };
+    return { id, name, cat: orderStr(it.cat, 50) || 'Other', unit: orderStr(it.unit, 40), orderUnit: orderStr(it.orderUnit, 30), product: orderStr(it.product, 140), pack: orderNum(it.pack) > 0 ? orderNum(it.pack) : null, par: orderNum(it.par), supplier: supIds.has(it.supplier) ? it.supplier : '' };
   }).filter(Boolean);
   return { items, suppliers: sups, notify: orderStr(b.notify, 300), updated: new Date().toISOString(), seedVer: ORDER_SEED_VER };
 }
