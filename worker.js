@@ -3537,6 +3537,24 @@ export default {
         return json({ error: denied ? 'Square wouldn\'t share item details. The Square access token needs "Orders (read)" and "Items (read)" permission.' : String(e && e.message || e) });
       }
     }
+    // Helper for setting Gun Cotton's sales goals: average items sold and sales per weekday, per category, since the new till started.
+    if (path === '/api/gc-goal-data') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      const today = toBrisbane(new Date()).dateStr, from = SQUARE_NEW_FROM > addDaysStr(today, -42) ? SQUARE_NEW_FROM : addDaysStr(today, -42);
+      try {
+        const r = await squareCategoryDays(env, from, addDaysStr(today, -1), { left: 14 }, 'guncotton');
+        const cats = {}, dayN = [0, 0, 0, 0, 0, 0, 0], dayTot = [0, 0, 0, 0, 0, 0, 0];
+        r.days.forEach((d) => {
+          const wd = (new Date(d.date + 'T00:00:00Z').getUTCDay() + 6) % 7, gross = Object.values(d.cats).reduce((a, c) => a + (c.gross || 0), 0);
+          if (!(gross > 0)) return;
+          dayN[wd]++; dayTot[wd] += gross;
+          Object.entries(d.cats).forEach(([n, c]) => { const x = cats[n] || (cats[n] = { items: [0, 0, 0, 0, 0, 0, 0], gross: [0, 0, 0, 0, 0, 0, 0] }); x.items[wd] += (c.units != null ? c.units : c.qty) || 0; x.gross[wd] += c.gross || 0; });
+        });
+        const avg = (a) => a.map((v, i) => dayN[i] ? Math.round(v / dayN[i] * 10) / 10 : 0);
+        const out = Object.entries(cats).map(([n, x]) => ({ category: n, itemsPerDay: avg(x.items), salesPerDay: avg(x.gross).map((v) => Math.round(v)), avgPrice: Math.round(x.gross.reduce((a, b) => a + b, 0) / (x.items.reduce((a, b) => a + b, 0) || 1) * 100) / 100, total: Math.round(x.gross.reduce((a, b) => a + b, 0)) })).sort((a, b) => b.total - a.total);
+        return json({ weekdays: 'Mon..Sun', daysCounted: dayN, avgDaySales: dayTot.map((v, i) => dayN[i] ? Math.round(v / dayN[i]) : 0), stillLoading: r.pending, categories: out });
+      } catch (e) { return json({ error: String(e && e.message || e).slice(0, 200) }); }
+    }
     if (path === '/api/goal-progress') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const from = url.searchParams.get('from'), to = url.searchParams.get('to');
