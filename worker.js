@@ -3002,7 +3002,7 @@ const ORDER_SEED = [
   ['Takeaway & paper', ['Detpak paper bags', 'Kraft paper bags, medium, twisted handle', 'Snack boxes (Future Friendly, regular)', 'Burger boxes (Future Friendly)', 'Luncheon napkins (1 ply, quarter fold)', 'Kraft slimline hand towels', 'Till rolls (Paper Master TRR80P)']]
 ];
 // Suppliers and who supplies what (from Emily, Dec 2026). Restoke suppliers are emailed directly from the ordering page.
-const ORDER_SEED_VER = 4;
+const ORDER_SEED_VER = 5;
 // Not ordered from this page: chai dust comes from the cafe; Lactalis milk is a standing order that isn't adjusted.
 const ORDER_REMOVED_ITEMS = ['the-fresh-chai-co-chai-dust', 'full-cream-milk', 'equal', 'wooden-spoons-16cm', 'wooden-forks-16cm', 'wooden-knives-16cm'], ORDER_REMOVED_SUPPLIERS = ['lactalis'];
 const ORDER_SEED_SUPPLIERS = [
@@ -3026,10 +3026,15 @@ const ORDER_SEED_MAP = (() => {
   set('kellys', ['Alternative Dairy Co almond milk', 'Alternative Dairy Co oat milk', 'Happy Happy Soy Boy', 'Milk Lab lactose free dairy milk', 'Madame Tiger barista tiger nut milk']);
   const byId = {}; Object.keys(m).forEach((n) => { byId[n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)] = m[n]; }); return byId;
 })();
+// What staff count (and order) each item in. Groups first, then a few item-specific ones.
+const ORDER_SEED_UNITS = { 'Milk alternatives': 'cartons', 'Cold drinks (fridge)': 'bottles/cans', 'Cups, lids & straws': 'cartons', 'Takeaway & paper': 'cartons',
+  'Cleaning & hygiene': 'each', 'Tea & chai': 'each', 'Syrups, sugar & extras': 'each' };
+const ORDER_SEED_ITEM_UNITS = { 'blue-cloths': 'packs', 'pink-cloths': 'packs', 'sponges': 'packs', 'bin-bags': 'packs', 'tiny-bin-bags': 'packs', 'vanilla-syrup': 'bottles', 'caramel-syrup': 'bottles', 'hazelnut-syrup': 'bottles' };
+const orderSeedUnit = (id, cat) => ORDER_SEED_ITEM_UNITS[id] || ORDER_SEED_UNITS[cat] || '';
 const orderSeedSupplier = (s) => ({ id: s.id, name: s.name, how: s.how, email: s.email || '', phone: s.phone || '', url: s.url || '', contact: s.contact || '', account: s.account || '', days: s.days || '', live: false });
 const orderId = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
 function orderDefaultConfig() {
-  const items = []; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => items.push({ id: orderId(n), name: n, cat, unit: '', par: null, supplier: ORDER_SEED_MAP[orderId(n)] || '' })));
+  const items = []; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => items.push({ id: orderId(n), name: n, cat, unit: orderSeedUnit(orderId(n), cat), par: null, supplier: ORDER_SEED_MAP[orderId(n)] || '' })));
   return { items, suppliers: ORDER_SEED_SUPPLIERS.map(orderSeedSupplier), notify: '', updated: null, seedVer: ORDER_SEED_VER };
 }
 async function getOrderConfig(env) {
@@ -3051,6 +3056,9 @@ async function getOrderConfig(env) {
     // Take off what isn't ordered here (chai dust from the cafe; Lactalis standing order). Anything else stays as it was.
     c.items = c.items.filter((it) => !ORDER_REMOVED_ITEMS.includes(it.id));
     c.suppliers = (c.suppliers || []).filter((s) => !(ORDER_REMOVED_SUPPLIERS.includes(s.id) || /^lactalis$/i.test(s.name || '')) || c.items.some((it) => it.supplier === s.id));
+    // Units: fill in any that are blank (one already typed in setup is kept).
+    const seedCat = {}; ORDER_SEED.forEach(([cat, names]) => names.forEach((n) => { seedCat[orderId(n)] = cat; }));
+    c.items.forEach((it) => { if (!it.unit) it.unit = orderSeedUnit(it.id, seedCat[it.id] || it.cat); });
     c.seedVer = ORDER_SEED_VER; await env.TOKENS.put('order:config', JSON.stringify(c));
   }
   return c;
@@ -3141,7 +3149,7 @@ function orderStaffPage() {
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-capable" content="yes"><title>Doughgirlz ordering</title><style>' + ORDER_CSS + '</style></head><body><div class="w">' +
   '<h1>Doughgirlz order</h1><div class="muted" id="sub">Loading…</div>' +
   '<div style="display:flex;gap:8px;margin:12px 0"><input class="t" id="who" placeholder="Your name" style="flex:1"><input class="t" id="q" placeholder="Search items" style="flex:1"></div>' +
-  '<div class="muted" style="margin-bottom:6px"><b>How:</b> count what\'s on the shelf and type it in <b>On shelf</b>. The <b>Order</b> box fills itself in (change it if you need to). Count every item you can, even ones you don\'t need to order: the counts teach the page how fast things get used. Then press <b>Review &amp; send</b>.</div>' +
+  '<div class="muted" style="margin-bottom:6px"><b>How:</b> count how many you have <b>on the shelf and in the container together</b> and type the total in <b>Count</b>. Count in the unit shown in bold under each item (e.g. <b>cartons</b> = whole boxes, <b>each</b> = each bottle, box or tub). The <b>Order</b> box fills itself in (change it if you need to). Count every item you can, even ones you don\'t need to order: the counts teach the page how fast things get used. Then press <b>Review &amp; send</b>.</div>' +
   '<div id="list"></div></div>' +
   '<div class="bar"><span id="cnt">0 items to order</span><button class="l" id="rev">Review &amp; send</button></div>' +
   '<div class="ov" id="ov"><div class="sh" id="sh"></div></div>' +
@@ -3157,8 +3165,8 @@ function render(){
   var q=document.getElementById('q').value.toLowerCase(),cats={},order=[];
   C.items.forEach(function(it){if(q&&it.name.toLowerCase().indexOf(q)<0)return;if(!cats[it.cat]){cats[it.cat]=[];order.push(it.cat)}cats[it.cat].push(it)});
   var h='';order.forEach(function(c){h+='<div class="cat">'+esc(c)+'</div><div class="card">';cats[c].forEach(function(it){var s=st[it.id]||{},lo=last&&last.qty[it.id];
-    h+='<div class="it"><div class="nm"><b>'+esc(it.name)+'</b><div>'+[it.par!=null?'Keep '+it.par+(it.unit?' '+esc(it.unit):''):(L[it.id]?'Keep ~'+L[it.id].keep+(it.unit?' '+esc(it.unit):'')+' (learned)':(it.unit?esc(it.unit):'')),esc(supName(it.supplier)),lo?'last ordered '+lo+' on '+esc(last.date):''].filter(Boolean).join(' · ')+'</div></div>'+
-    '<div class="box"><label>On shelf</label><input class="n" inputmode="decimal" data-id="'+it.id+'" data-k="on" value="'+(s.on!=null?esc(s.on):'')+'"></div>'+
+    h+='<div class="it"><div class="nm"><b>'+esc(it.name)+'</b>'+(it.unit?'<div style="color:#111827;font-size:13px">Count in <b style="font-size:13px;font-weight:700">'+esc(it.unit)+'</b></div>':'')+'<div>'+[it.par!=null?'Keep '+it.par+(it.unit?' '+esc(it.unit):''):(L[it.id]?'Keep ~'+L[it.id].keep+(it.unit?' '+esc(it.unit):'')+' (learned)':''),esc(supName(it.supplier)),lo?'last ordered '+lo+' on '+esc(last.date):''].filter(Boolean).join(' · ')+'</div></div>'+
+    '<div class="box"><label>Count</label><input class="n" inputmode="decimal" data-id="'+it.id+'" data-k="on" value="'+(s.on!=null?esc(s.on):'')+'"></div>'+
     '<div class="box"><label>Order</label><input class="n o'+(s.qty>0?' hit':'')+'" inputmode="decimal" data-id="'+it.id+'" data-k="qty" value="'+(s.qty!=null&&s.qty!==''?esc(s.qty):'')+'"></div></div>'});h+='</div>'});
   document.getElementById('list').innerHTML=h||'<p class="muted">No items match.</p>';count()}
 function count(){var n=0;for(var k in st)if(parseFloat(st[k].qty)>0)n++;document.getElementById('cnt').textContent=n+(n===1?' item':' items')+' to order'}
