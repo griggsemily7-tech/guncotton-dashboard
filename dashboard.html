@@ -21,6 +21,7 @@
   .sub{color:var(--muted);font-size:13px;margin-bottom:16px}
   .tabs{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}
   .tab{padding:8px 14px;border-radius:8px;background:var(--card);cursor:pointer;font-size:14px}
+  .tablink{padding:8px 14px;border-radius:8px;background:var(--card);cursor:pointer;font-size:14px;color:inherit;text-decoration:none}
   .venue-btn{padding:8px 14px;border-radius:8px;background:var(--card);cursor:pointer;font-size:14px;display:inline-block;margin-right:8px}
   .venue-btn.active{background:var(--accent)}
   .tab.active{background:var(--accent)}
@@ -151,6 +152,7 @@
   <div class="tab" data-tab="connections">Connections</div>
   <div class="tab" data-tab="check">Check your numbers</div>
   <div class="tab" data-tab="settings">Settings</div>
+  <a class="tablink" href="/order" title="Doughgirlz ordering: count stock and send orders to suppliers">Ordering ↗</a>
 </div>
 <div id="banner"></div>
 <div id="bepozHealthBanner"></div>
@@ -245,6 +247,9 @@
     <button class="btn" onclick="makeDefault()">Make these the default for everyone</button>
     <button class="btn" onclick="useDefaultTargets()" style="margin-left:6px">Use the default on this device</button>
     <span id="tgtMsg" style="margin-left:8px;font-size:13px"></span>
+    <h3 style="margin-top:26px">Doughgirlz ordering</h3>
+    <div class="sub" style="margin-bottom:8px">Staff count stock and send orders to suppliers from the ordering page (it has its own PIN, so staff don't need the dashboard password). Change items, units, suppliers and the PIN in setup (unlock owner view first).</div>
+    <p><a class="btn" href="/order" style="text-decoration:none;display:inline-block">Open ordering</a> <a class="btn" href="/order/setup" style="text-decoration:none;display:inline-block;background:#374151">Ordering setup</a></p>
     <h3 style="margin-top:26px">Owner view</h3>
     <div class="sub" style="margin-bottom:8px">Staff costs for each person (and what each shift costs on the Roster tab) are hidden unless you unlock this with the owner password.</div>
     <div id="ownerBox" style="color:var(--muted)">Loading…</div>
