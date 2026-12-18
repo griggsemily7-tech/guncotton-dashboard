@@ -247,9 +247,11 @@
     <button class="btn" onclick="makeDefault()">Make these the default for everyone</button>
     <button class="btn" onclick="useDefaultTargets()" style="margin-left:6px">Use the default on this device</button>
     <span id="tgtMsg" style="margin-left:8px;font-size:13px"></span>
+    <div id="orderingBox" style="display:none">
     <h3 style="margin-top:26px">Doughgirlz ordering</h3>
     <div class="sub" style="margin-bottom:8px">Staff count stock and send orders to suppliers from the ordering page (it has its own PIN, so staff don't need the dashboard password). Change items, units, suppliers and the PIN in setup (unlock owner view first).</div>
     <p><a class="btn" href="/order" style="text-decoration:none;display:inline-block">Open ordering</a> <a class="btn" href="/order/setup" style="text-decoration:none;display:inline-block;background:#374151">Ordering setup</a></p>
+    </div>
     <h3 style="margin-top:26px">Owner view</h3>
     <div class="sub" style="margin-bottom:8px">Staff costs for each person (and what each shift costs on the Roster tab) are hidden unless you unlock this with the owner password.</div>
     <div id="ownerBox" style="color:var(--muted)">Loading…</div>
@@ -1667,11 +1669,16 @@ document.querySelectorAll('.venue-btn').forEach(b=>{
     currentVenue = b.dataset.venue;
     localStorage.setItem('vd_venue', currentVenue);
     METRICS = METRICS_BY_VENUE[currentVenue];
+    showOrderingForVenue();
     fetchData();
     if(document.querySelector('.tab.active') && document.querySelector('.tab.active').dataset.tab==='roster') loadRoster();
   };
   if(b.dataset.venue===currentVenue) b.classList.add('active'); else b.classList.remove('active');
 });
+
+// The ordering buttons belong to Doughgirlz only.
+function showOrderingForVenue(){ const b = document.getElementById('orderingBox'); if(b) b.style.display = currentVenue==='doughgirlz' ? 'block' : 'none'; }
+showOrderingForVenue();
 
 document.querySelectorAll('.tab').forEach(t=>{
   t.onclick = ()=>{
