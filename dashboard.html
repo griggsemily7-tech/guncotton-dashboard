@@ -152,7 +152,7 @@
   <div class="tab" data-tab="connections">Connections</div>
   <div class="tab" data-tab="check">Check your numbers</div>
   <div class="tab" data-tab="settings">Settings</div>
-  <a class="tablink" href="/order" title="Doughgirlz ordering: count stock and send orders to suppliers">Ordering ↗</a>
+  <a class="tablink" id="orderingTab" style="display:none" href="/order" title="Doughgirlz ordering: count stock and send orders to suppliers">Ordering ↗</a>
 </div>
 <div id="banner"></div>
 <div id="bepozHealthBanner"></div>
@@ -1677,7 +1677,7 @@ document.querySelectorAll('.venue-btn').forEach(b=>{
 });
 
 // The ordering buttons belong to Doughgirlz only.
-function showOrderingForVenue(){ const b = document.getElementById('orderingBox'); if(b) b.style.display = currentVenue==='doughgirlz' ? 'block' : 'none'; }
+function showOrderingForVenue(){ const on = currentVenue==='doughgirlz', b = document.getElementById('orderingBox'), t = document.getElementById('orderingTab'); if(b) b.style.display = on ? 'block' : 'none'; if(t) t.style.display = on ? '' : 'none'; }
 showOrderingForVenue();
 
 document.querySelectorAll('.tab').forEach(t=>{
