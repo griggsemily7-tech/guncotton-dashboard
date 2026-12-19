@@ -531,6 +531,54 @@ async function squareFetchPayments(env, from, to, venue, acct) {
   }
   return out;
 }
+// Gift card sales are not takings (the money is owed back as a meal or coffee later), so they are taken out of every sales figure.
+// Square records each one as a gift card ACTIVATE (a new card) or LOAD (a top-up) activity with its dollar amount.
+async function squareGiftActivities(env, from, to, venue, acct) {
+  acct = acct || 'old';
+  const token = sqToken(env, acct);
+  if (!token) return [];
+  return cached(env, 'gift1:' + venue + ':' + acct + ':' + from + ':' + to, 300, async () => {
+    const out = [];
+    let locationIds = [];
+    try { locationIds = await squareLocationIds(env, venue, acct); } catch (err) { if (acct === 'new') return out; }
+    if (acct === 'new' && !locationIds.length) return out;
+    for (const locationId of (locationIds.length ? locationIds : [null])) {
+      for (const type of ['ACTIVATE', 'LOAD']) {
+        let cursor = null, it = 0;
+        do {
+          const params = new URLSearchParams({ begin_time: from + 'T00:00:00+10:00', end_time: to + 'T23:59:59+10:00', type, limit: '100', sort_order: 'ASC' });
+          if (locationId) params.set('location_id', locationId);
+          if (cursor) params.set('cursor', cursor);
+          let res;
+          try { res = await fetch('https://connect.squareup.com/v2/gift-cards/activities?' + params.toString(), { headers: { Authorization: 'Bearer ' + token, 'Square-Version': '2025-01-23' } }); } catch (e) { break; }
+          if (!res.ok) break;   // e.g. the token can't read gift cards: carry on without taking them out
+          const data = await res.json();
+          for (const a of data.gift_card_activities || []) {
+            const d = a.activate_activity_details || a.load_activity_details || {};
+            const cents = (d.amount_money && d.amount_money.amount) || 0;
+            if (cents > 0 && a.created_at) out.push({ createdAt: new Date(a.created_at), cents });
+          }
+          cursor = data.cursor; it++;
+        } while (cursor && it < 10);
+      }
+    }
+    return out.map((g) => ({ createdAt: g.createdAt.toISOString(), cents: g.cents }));
+  }).then((arr) => arr.map((g) => ({ createdAt: new Date(g.createdAt), cents: g.cents })));
+}
+// Gift card dollars per day, for a date range that can span the old and the new Square account.
+async function squareGiftByDay(env, from, to, venue) {
+  const byDay = {};
+  const add = (list) => list.forEach((g) => { const d = toBrisbane(g.createdAt).dateStr; const x = byDay[d] || (byDay[d] = { cents: 0, count: 0 }); x.cents += g.cents; x.count++; });
+  if (from < SQUARE_NEW_FROM) add(await squareGiftActivities(env, from, (to < SQUARE_NEW_FROM ? to : addDaysStr(SQUARE_NEW_FROM, -1)), venue, 'old').catch(() => []));
+  if (to >= SQUARE_NEW_FROM) add(await squareGiftActivities(env, from > SQUARE_NEW_FROM ? from : SQUARE_NEW_FROM, to, venue, 'new').catch(() => []));
+  return byDay;
+}
+// The same payments, with each gift card sale taken off as a negative entry (so hourly buckets come out without them).
+async function squareFetchPaymentsNet(env, from, to, venue, acct) {
+  const pays = await squareFetchPayments(env, from, to, venue, acct);
+  const gifts = await squareGiftActivities(env, from, to, venue, acct || 'old').catch(() => []);
+  return pays.concat(gifts.map((g) => ({ createdAt: g.createdAt, amountCents: -g.cents, orderId: null, adjust: true })));
+}
 function listDates(from, to) {
   const out = [];
   const d = new Date(from + 'T00:00:00Z'), end = new Date(to + 'T00:00:00Z');
@@ -550,6 +598,7 @@ async function squareDailySummary(env, from, to, budget, venue) {
   const cachedVals = await Promise.all(dates.map((d) => (d < today ? env.TOKENS.get('sqday3:' + venue + ':' + d) : null)));
   const days = [];
   let pending = 0;
+  const giftDays = dates.length ? await squareGiftByDay(env, dates[0], dates[dates.length - 1], venue).catch(() => ({})) : {};
   for (let i = 0; i < dates.length; i++) {
     const d = dates[i];
     let rec = cachedVals[i] ? JSON.parse(cachedVals[i]) : null;
@@ -560,7 +609,9 @@ async function squareDailySummary(env, from, to, budget, venue) {
       if (d < today) { await env.TOKENS.put('sqday3:' + venue + ':' + d, JSON.stringify(rec)); budget.left--; }
     }
     // Square's totals are GST-inclusive; every other figure on this dashboard is ex-GST, so back out the standard 10%.
-    days.push({ date: d, count: rec.count, sales: (rec.cents / 100) / 1.1 });
+    // Gift card sales (no GST, and not takings) come off first.
+    const gf = giftDays[d] || { cents: 0, count: 0 };
+    days.push({ date: d, count: Math.max(0, rec.count - gf.count), sales: Math.max(0, rec.cents - gf.cents) / 100 / 1.1 });
   }
   return { days, pending };
 }
@@ -582,11 +633,11 @@ function bucketPaymentsHourly(payments, targetDateStr) {
     const { dateStr, hour } = toBrisbane(p.createdAt);
     if (dateStr !== targetDateStr) continue;
     if (!buckets[hour]) buckets[hour] = { count: 0, cents: 0 };
-    buckets[hour].count++; buckets[hour].cents += p.amountCents;
+    buckets[hour].count += p.adjust ? -1 : 1; buckets[hour].cents += p.amountCents;
   }
   const hours = [];
   for (let h = 0; h < 24; h++) {
-    if (buckets[h]) hours.push({ hourLabel: h + ':00-' + (h + 1) + ':00', count: buckets[h].count, nett: (buckets[h].cents / 100) / 1.1 });
+    if (buckets[h] && (buckets[h].cents > 0 || buckets[h].count > 0)) hours.push({ hourLabel: h + ':00-' + (h + 1) + ':00', count: Math.max(0, buckets[h].count), nett: Math.max(0, buckets[h].cents) / 100 / 1.1 });
   }
   return hours;
 }
@@ -1336,7 +1387,7 @@ async function squareBreakdown(env, date, hour, venue) {
   if (noData) return { date, hour: hour == null ? null : hour, orders: 0, totalQty: 0, totalNet: 0, surchargeGross: 0, extras: [], discounts: [], categories: [], noItemData: true };
   const orders = await squareDayOrders(env, locationIds, startIso, endIso, acct);
   const lines = [];
-  orders.forEach((o) => (o.line_items || []).forEach((li) => { li._ticket = o.ticket_name || null; lines.push(li); }));
+  orders.forEach((o) => (o.line_items || []).forEach((li) => { if (li.item_type === 'GIFT_CARD' || /gift\s*cards?/i.test(li.name || '')) return; li._ticket = o.ticket_name || null; lines.push(li); }));   // gift card sales aren't takings
   const variationIds = [...new Set(lines.map((li) => li.catalog_object_id).filter(Boolean))];
   const catMap = variationIds.length ? await squareCategoriesFor(env, variationIds, acct) : {};
   const cats = {}, canonCats = {};
@@ -1621,6 +1672,7 @@ async function squareCategoryDays(env, from, to, budget, venue) {
       if (b.surchargeGross > 0.005) rec.cats['Surcharges'] = { qty: 0, gross: b.surchargeGross };
       if (d < today) { await env.TOKENS.put('sqgoal24:' + venue + ':' + d, JSON.stringify(rec)); budget.left--; }
     }
+    if (rec.cats && rec.cats['Gift Cards']) { rec = { ...rec, cats: { ...rec.cats } }; delete rec.cats['Gift Cards']; }   // older saved days still have them
     days.push({ date: d, cats: rec.cats });
   }
   return { days, pending };
@@ -2104,7 +2156,7 @@ async function hourlySalesFor(env, venue, date) {
     for (const k of list.keys) { const raw = await env.TOKENS.get(k.name); if (raw) { const h = JSON.parse(raw); hours.push({ hour: parseInt(h.hourLabel, 10), count: h.count || 0, sales: h.nett || 0 }); } }
     return hours.sort((a, b) => a.hour - b.hour);
   }
-  const pays = await squareFetchPayments(env, date, date, venue, sqAcctFor(date));
+  const pays = await squareFetchPaymentsNet(env, date, date, venue, sqAcctFor(date));
   return bucketPaymentsHourly(pays, date).map((h) => ({ hour: parseInt(h.hourLabel, 10), count: h.count, sales: h.nett * 1.1 }));
 }
 async function reportBreakdown(env, venue, date) {
@@ -3579,7 +3631,7 @@ export default {
       const venue = url.searchParams.get('venue');
       const date = url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
       if (venue === 'guncotton' && date >= SQUARE_NEW_FROM) {
-        try { return json({ date, hours: bucketPaymentsHourly(await squareFetchPayments(env, date, date, 'guncotton', 'new'), date) }); }
+        try { return json({ date, hours: bucketPaymentsHourly(await squareFetchPaymentsNet(env, date, date, 'guncotton', 'new'), date) }); }
         catch (e) { return json({ date, hours: [], error: String(e && e.message || e) }); }
       }
       if (venue === 'guncotton') {
@@ -3590,7 +3642,7 @@ export default {
         return json({ date, hours });
       } else {
         try {
-          const payments = await squareFetchPayments(env, date, date, 'doughgirlz', sqAcctFor(date));
+          const payments = await squareFetchPaymentsNet(env, date, date, 'doughgirlz', sqAcctFor(date));
           const hours = bucketPaymentsHourly(payments, date);
           return json({ date, hours });
         } catch (e) { return json({ date, hours: [], error: String(e && e.message || e) }); }
