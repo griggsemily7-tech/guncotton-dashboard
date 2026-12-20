@@ -784,6 +784,12 @@ const VENUE_OVERRIDES = [
 // Someone who finished (e.g. sent home early) but Roubler has no clock-out for them today. Counted only until this time, Brisbane time, on that date.
 const FINISHED_AT = [
 ];
+// Shifts that were worked but never clocked or rostered (so Roubler has nothing for them). Times are Brisbane time.
+// Skipped automatically if the person does have a timesheet or clock that day, so nothing is counted twice.
+// section (Gun Cotton only): 'foh' or 'kitchen'.
+const MANUAL_SHIFTS = [
+  { name: 'emily griggs', date: '2026-12-20', from: '08:00', to: '12:30', venue: 'guncotton', section: 'foh' }
+];
 const NOT_WORKED = [
   { name: 'jacinta borges', from: '2026-11-10', to: '2026-11-10' },
   { name: 'jamey bartholomew', from: '2026-11-14', to: '2026-11-15' },   // spelled "Jamey" in Roubler
@@ -946,7 +952,7 @@ function spreadHourly(map, r, total, day) {
 }
 async function roublerWages(env, from, to) {
   const incToday = to >= toBrisbane(new Date()).dateStr;
-  return cached(env, 'rbw54:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
+  return cached(env, 'rbw55:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
     const token = await roublerRefresh(env);
     const today = toBrisbane(new Date()).dateStr;
     const start = from + 'T00:00:00+10:00', end = to + 'T23:59:59+10:00';
@@ -1075,6 +1081,14 @@ async function roublerWages(env, from, to) {
         return c || { venue: 'guncotton', section: 'foh' };
       });
     }
+    // Hand-entered shifts (MANUAL_SHIFTS): worked but never clocked or rostered.
+    MANUAL_SHIFTS.filter((m) => m.date >= from && m.date <= to).forEach((m) => {
+      const eid = Object.keys(nameOf).find((k) => nameOf[k] === nameKey(m.name));
+      if (!eid || rows.some((r) => r.employee && nk(r.employee.id) === nameKey(m.name) && toBrisbane(new Date(r.startTime)).dateStr === m.date)) return;
+      const st = new Date(m.date + 'T' + m.from + ':00+10:00'), en = new Date(m.date + 'T' + m.to + ':00+10:00');
+      rows.push({ kind: 'timesheet', employee: { id: eid, fullName: m.name.replace(/\b\w/g, (c) => c.toUpperCase()) }, startTime: st.toISOString(), endTime: en.toISOString(), hours: (en - st) / 3600000, cost: null,
+        location: { name: m.venue === 'guncotton' ? 'Gun Cotton' : 'Doughgirlz' }, position: { name: m.section === 'kitchen' ? 'Kitchen' : 'Front of house' }, _ov: { venue: m.venue, section: m.section || 'foh' } });
+    });
     // Leave isn't time worked at the venue, so it stays out of the wage % and the hours. (Rows whose position or location is a kind of leave.)
     rows = rows.filter((r) => !LEAVE_RE.test(((r.position && r.position.name) || '') + ' ' + ((r.location && r.location.name) || '')));
     rows = rows.filter((r) => !notWorkedOn(r.employee && r.employee.fullName, toBrisbane(new Date(r.startTime)).dateStr));
