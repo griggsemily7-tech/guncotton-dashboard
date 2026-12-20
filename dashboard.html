@@ -696,8 +696,9 @@ const SUG_SEEN = {};
 async function loadSuggestions(i, venue){
   const box = document.getElementById('rsug-'+i); if(!box) return;
   box.style.display = 'block';
-  const key = venue+'|'+box.dataset.date; if(SUG_SEEN[key] && Date.now()-SUG_SEEN[key].t < 60000){ box.innerHTML = SUG_SEEN[key].h; return; }
-  box.innerHTML = '<span style="color:var(--muted)">Working out how to reach the target…</span>';
+  const key = venue+'|'+box.dataset.date;
+  if(SUG_SEEN[key]){ box.innerHTML = SUG_SEEN[key].h; if(Date.now()-SUG_SEEN[key].t < 60000) return; }   // show the last answer straight away, then refresh it quietly
+  else box.innerHTML = '<span style="color:var(--muted)">Working out how to reach the target…</span>';
   try{
     const r = await fetch('/api/roster-suggest?venue='+venue+'&date='+box.dataset.date, {cache:'no-store'}).then(x=>x.json());
     const m = (n)=> '$'+Math.round(n).toLocaleString(), pc1 = (x)=> (x*100).toFixed(1)+'%';
@@ -715,7 +716,8 @@ async function loadSuggestions(i, venue){
     SUG_SEEN[key] = { t: Date.now(), h }; box.innerHTML = h;
   }catch(e){ box.innerHTML = '<span style="color:var(--muted)">Not available</span>'; }
 }
-let ROSTER_SNAP = {};   // last roster seen, per venue, so a change made in Roubler can be pointed out
+let ROSTER_SNAP = {};
+const ROSTER_OPEN = {};   // which days are open on the Roster tab, per venue   // last roster seen, per venue, so a change made in Roubler can be pointed out
 let ROSTER_TIMER = null;
 async function loadRoster(fresh){
   const el = document.getElementById('rosterBody');
@@ -791,7 +793,13 @@ async function loadRoster(fresh){
   el.innerHTML = top + todayHtml + html;
   const rb = document.getElementById('rosterRefresh'); if(rb) rb.onclick = ()=>{ rb.textContent = 'Checking…'; loadRoster(true); };
   clearTimeout(ROSTER_TIMER); ROSTER_TIMER = setTimeout(()=>{ const a = document.querySelector('.tab.active'); if(a && a.dataset.tab==='roster' && !document.hidden) loadRoster(); }, 60000);
-  el.querySelectorAll('.rrow').forEach(r=>{ r.onclick = ()=>{ const b = document.getElementById('rwho-'+r.dataset.i); b.style.display = b.style.display==='block' ? 'none' : 'block'; if(b.style.display==='block') loadSuggestions(r.dataset.i, venue); }; });
+  // Days you have opened stay open when the page refreshes itself, until you close them.
+  ROSTER_OPEN[venue] = ROSTER_OPEN[venue] || {};
+  el.querySelectorAll('.rrow').forEach(r=>{
+    const day = data.days[+r.dataset.i] && data.days[+r.dataset.i].date, box = document.getElementById('rwho-'+r.dataset.i);
+    if(day && ROSTER_OPEN[venue][day]){ box.style.display = 'block'; loadSuggestions(r.dataset.i, venue); }
+    r.onclick = ()=>{ const open = box.style.display !== 'block'; box.style.display = open ? 'block' : 'none'; if(day){ if(open) ROSTER_OPEN[venue][day] = true; else delete ROSTER_OPEN[venue][day]; } if(open) loadSuggestions(r.dataset.i, venue); };
+  });
 }
 
 // Weekly report tab: pick a week, view it, email it now, and see whether the email is set up.
