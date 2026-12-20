@@ -212,7 +212,7 @@
   <div id="reportStatus" style="color:var(--muted);font-size:13px;line-height:1.7"></div>
 </div>
 <div id="view-roster" style="display:none">
-  <div class="sub" style="margin:4px 0 10px">Upcoming days: what the roster would cost if everyone works their rostered hours, against the usual sales for that weekday (average of its last 4 weeks). Wages include super and holiday &amp; sick pay. Tap a day to see who's on.</div>
+  <div class="sub" style="margin:4px 0 10px">Upcoming days: what the roster would cost if everyone works their rostered hours, against the usual sales for that weekday (average of its last 4 weeks, nudged up or down if the last week has been busier or quieter). Wages include super and holiday &amp; sick pay. Tap a day to see who's on.</div>
   <div id="rosterBody"><div style="color:var(--muted)">Loading…</div></div>
 </div>
 <div id="view-connections" style="display:none">
@@ -790,7 +790,8 @@ async function loadRoster(fresh){
     }
     todayHtml = '<div style="margin:0 0 12px;padding:10px 12px;border-radius:10px;background:var(--card);line-height:1.6;font-size:14px"><div style="font-weight:700;margin-bottom:2px">Today · if the roster stays the same</div>'+lines+'</div>';
   }
-  el.innerHTML = top + todayHtml + html;
+  const tr = data.trend, trendLine = (tr && Math.abs(tr.factor-1) >= 0.02) ? '<div style="margin:0 0 10px;font-size:13px;color:var(--muted)">Recent trading: the last '+tr.days+' days are running <b style="color:inherit">'+Math.abs(Math.round((tr.ratio-1)*100))+'% '+(tr.ratio>1?'busier':'quieter')+'</b> than usual, so expected take-ins are adjusted '+(tr.factor>1?'up':'down')+' by '+Math.abs(Math.round((tr.factor-1)*100))+'%.</div>' : '';
+  el.innerHTML = top + trendLine + todayHtml + html;
   const rb = document.getElementById('rosterRefresh'); if(rb) rb.onclick = ()=>{ rb.textContent = 'Checking…'; loadRoster(true); };
   clearTimeout(ROSTER_TIMER); ROSTER_TIMER = setTimeout(()=>{ const a = document.querySelector('.tab.active'); if(a && a.dataset.tab==='roster' && !document.hidden) loadRoster(); }, 60000);
   // Days you have opened stay open when the page refreshes itself, until you close them.
