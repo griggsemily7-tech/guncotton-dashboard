@@ -925,6 +925,7 @@ const GC_GOALS = {
 function gcGoalKey(name){
   const n = String(name);
   if(/sweets?\s*\(/i.test(n)) return null;
+  if(/\bvan\b/i.test(n)) return null;
   if(/retail\s*coffee|coffee\s*beans?/i.test(n)) return 'Retail coffee';
   if(/cold|bottled|juice|shake|smoothie(?!\s*bowl)|signature|iced|soft\s*drink|sparkling/i.test(n)) return 'Cold drinks';
   if(/hot\s*(coffee|drinks?)|^coffee$|\btea|chai|hot\s*choc|beverage/i.test(n)) return 'Hot coffee';
