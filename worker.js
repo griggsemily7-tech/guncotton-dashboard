@@ -1320,7 +1320,7 @@ async function rosterSuggest(env, venue, date) {
 }
 async function rosterForecast(env, venue, days, startToday) {   // startToday: begin with today instead of tomorrow
   const today = toBrisbane(new Date()).dateStr, from = startToday ? today : addDaysStr(today, 1), to = addDaysStr(today, startToday ? days - 1 : days);
-  return cached(env, 'rfc13:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
+  return cached(env, 'rfc14:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -1386,23 +1386,35 @@ async function rosterForecast(env, venue, days, startToday) {   // startToday: b
         kd.days.forEach((d) => { kitchen[d.date] = Object.entries(d.cats || {}).reduce((a, [n, c]) => a + (KITCHEN_FOOD_RE.test(n) ? (c.gross || 0) : 0), 0); });
       } catch (e) {}
     }
+    // Recent trend: are the last 7 days busier or quieter than each of those days would normally be (against the same weekday's
+    // earlier weeks)? If so, the expected take-ins for upcoming days are nudged the same way (damped, and kept within +/-15%).
+    let trendA = 0, trendB = 0, trendN = 0;
+    for (let k = 1; k <= 7; k++) {
+      const t = addDaysStr(today, -k); if (!(sales[t] > 0)) continue;
+      const prior = []; for (let j = 1; j <= 4; j++) { const p = addDaysStr(t, -7 * j); if (sales[p] > 0) prior.push(sales[p]); }
+      if (prior.length < 2) continue;
+      trendA += sales[t]; trendB += prior.reduce((a, b) => a + b, 0) / prior.length; trendN++;
+    }
+    const trendRatio = trendN >= 3 && trendB > 0 ? trendA / trendB : 1;
+    const trendFactor = Math.max(0.85, Math.min(1.15, 1 + 0.7 * (trendRatio - 1)));
     const out = [];
     for (let d = from; d <= to; d = addDaysStr(d, 1)) {
       const r = byDay[d] || { date: d, wages: 0, hours: 0, sections: { foh: 0, kitchen: 0 }, people: [] };
       const same = []; for (let k = 1; k <= 6 && same.length < 4; k++) { const hd = addDaysStr(d, -7 * k); if (hd < today && sales[hd] > 0) same.push(sales[hd]); }
-      const usual = same.length ? same.reduce((a, b) => a + b, 0) / same.length : null;
+      const usualPlain = same.length ? same.reduce((a, b) => a + b, 0) / same.length : null;
+      const usual = usualPlain != null ? usualPlain * trendFactor : null;
       r.people.sort((a, b) => String(a.start).localeCompare(String(b.start)) || a.name.localeCompare(b.name));
       r.draftCount = r.people.filter((p) => p.draft).length; r.draftWages = r.people.reduce((a, p) => a + (p.draft ? (p.cost || 0) : 0), 0);
       // Three roster percentages (cafe): everyone vs all sales; front of house vs sales without kitchen food; kitchen vs kitchen food.
       const kDates = []; for (let k = 1; k <= 6 && kDates.length < 4; k++) { const hd = addDaysStr(d, -7 * k); if (hd < today && sales[hd] > 0 && kitchen[hd] != null) kDates.push(hd); }
-      const usualKitchen = kDates.length ? kDates.reduce((a, hd) => a + kitchen[hd], 0) / kDates.length : null;
-      const usualNoKitchen = kDates.length ? kDates.reduce((a, hd) => a + (sales[hd] - kitchen[hd]), 0) / kDates.length : null;
-      out.push({ ...r, usualSales: usual, weeksUsed: same.length, wagePct: usual ? r.wages / usual : null,
+      const usualKitchen = kDates.length ? kDates.reduce((a, hd) => a + kitchen[hd], 0) / kDates.length * trendFactor : null;
+      const usualNoKitchen = kDates.length ? kDates.reduce((a, hd) => a + (sales[hd] - kitchen[hd]), 0) / kDates.length * trendFactor : null;
+      out.push({ ...r, usualSales: usual, usualPlain, weeksUsed: same.length, wagePct: usual ? r.wages / usual : null,
         usualKitchen, usualNoKitchen, kitchenWeeks: kDates.length, fohWages: r.sections.foh, kitchenWages: r.sections.kitchen,
         fohPct: usual > 0 ? r.sections.foh / usual : null, kitchenPct: usual > 0 ? r.sections.kitchen / usual : null,
         weekday: new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', timeZone: 'UTC' }) });
     }
-    return { venue, from, to, pending: (hist.pending || 0) + kPending, days: out };
+    return { venue, from, to, pending: (hist.pending || 0) + kPending, trend: { ratio: trendRatio, factor: trendFactor, days: trendN }, days: out };
   });
 }
 // Each item's sizes as a list, smallest first (Small, Regular, Medium, Large…), then anything else by how many sold.
@@ -4171,7 +4183,7 @@ export default {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton';
       const days = Math.max(1, Math.min(21, parseInt(url.searchParams.get('days') || '14', 10) || 14));
-      if (url.searchParams.get('fresh') === '1') { const k = 'rfc13:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
+      if (url.searchParams.get('fresh') === '1') { const k = 'rfc14:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
       try { const r = await rosterForecast(env, venue, days); return json(owner ? r : { ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest), draftWages: undefined })) }); }
       catch (e) { return json({ error: String(e && e.message || e) }); }
     }
