@@ -1038,15 +1038,31 @@ async function roublerWages(env, from, to) {
       Object.entries(byPerson).forEach(([id, shifts]) => {
         const cost = shifts.reduce((a, r) => a + (r.cost == null ? 0 : r.cost), 0), hrs = shifts.reduce((a, r) => a + (r.hours || 0), 0);
         const costed = shifts.every((r) => r.cost != null) && hrs > 0;
-        const rosterEnd = Math.max(...shifts.map((r) => new Date(r.endTime).getTime()));
-        iv[id].forEach((w) => {
+        shifts.sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)));
+        const ivs = iv[id].slice().sort((a, b) => a.st - b.st);
+        ivs.forEach((w, idx) => {
+          // Which rostered shift is this clock-in/out pair? With two shifts (say Doughgirlz in the morning, then Gun Cotton), the first pair
+          // belongs to the first shift and the second pair to the second: pick the shift that overlaps the time worked the most.
+          let sh = shifts[0];
+          if (shifts.length > 1) {
+            const endGuess = w.en == null ? Date.now() : w.en;
+            let best = -1;
+            shifts.forEach((s, si) => {
+              const ov = Math.min(endGuess, new Date(s.endTime).getTime()) - Math.max(w.st, new Date(s.startTime).getTime());
+              const score = ov > 0 ? ov : -Math.abs(w.st - new Date(s.startTime).getTime()) / 1e9;   // no overlap: the nearest start
+              if (score > best || best === -1) { best = score; sh = s; }
+            });
+            if (shifts.length === ivs.length && best <= 0) sh = shifts[idx];
+          }
+          const rosterEnd = new Date(sh.endTime).getTime();
           let en = w.en == null ? nowMs : w.en, forgot = false;
           // Still clocked in well after their rostered finish = they forgot to clock out. Count them only until the rostered
           // end (and flag it) rather than letting the time run on. One hour's grace for finishing off.
           if (w.en == null && rosterEnd > w.st && nowMs > rosterEnd + 60 * 60000) { en = rosterEnd; forgot = true; }
           const h = (en - w.st) / 3600000;
           if (!(h > 0)) return;
-          kept.push({ ...shifts[0], kind: 'shift', startTime: new Date(w.st).toISOString(), endTime: new Date(en).toISOString(), hours: h, cost: costed ? Math.round(cost / hrs * h) : null, frac: 1, _clock: true, _open: w.en == null && !forgot, _forgot: forgot });
+          const shCosted = sh.cost != null && sh.hours > 0;
+          kept.push({ ...sh, kind: 'shift', startTime: new Date(w.st).toISOString(), endTime: new Date(en).toISOString(), hours: h, cost: shCosted ? Math.round(sh.cost / sh.hours * h) : (costed ? Math.round(cost / hrs * h) : null), frac: 1, _clock: true, _open: w.en == null && !forgot, _forgot: forgot });
         });
       });
       rows = kept;
