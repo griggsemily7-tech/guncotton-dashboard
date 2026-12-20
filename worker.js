@@ -1418,7 +1418,7 @@ async function squareBreakdown(env, date, hour, venue) {
     return hit ? canon(hit) : null;
   };
   const cleanFlavour = (name) => {
-    const t = String(name || '').replace(/\b(cookies?|donuts?|doughnuts?)\b/ig, ' ').replace(/[\s\-–:·]+/g, ' ').trim();
+    const t = String(name || '').replace(/\b(cookies?|donuts?|doughnuts?|van)\b/ig, ' ').replace(/[\s\-–:·]+/g, ' ').trim();
     // Till shorthand: "Cinn" is the cinnamon donut, so it groups with "Cinnamon".
     // Every rainbow option ("Rainbow Biscoff", "Rainbow Nutella", the single Rainbow Sprinkles donut) is the
     // same rainbow donut, just with a different sauce base, so they all count as "Rainbow Sprinkles".
@@ -1464,7 +1464,8 @@ async function squareBreakdown(env, date, hour, venue) {
     const GC_OVERRIDES = [
       [/bunda?b[eu]rg|\bbundy\b|lemon\s*iced\s*tea/i, 'Cold drinks (screen)'],   // bottled drinks sit with the cold drinks
       [/thick\s*shakes?/i, 'Cold drinks (screen)'],
-      [/baby\s*c+h?ino|babyccino/i, 'Hot Coffee']
+      [/baby\s*c+h?ino|babyccino/i, 'Hot Coffee'],
+      [/\bvan\b/i, 'Donut Van']   // the weekend donut van out the back (cookies and cinnamon donuts)
     ];
     const ov = (venue === 'guncotton' && GC_OVERRIDES.find(([re]) => re.test(itemName))) || CATEGORY_OVERRIDES.find(([re]) => re.test(itemName));
     if (ov) catName = ov[1];
@@ -1559,6 +1560,8 @@ async function squareBreakdown(env, date, hour, venue) {
         }
         // Anything still not accounted for goes under "Not specified", with the note kept so it can be checked.
         let short = size ? size - sum(counts) : 0;
+        // The donut van only sells cinnamon donuts, so a van donut box with nothing picked on the till is all cinnamon.
+        if (venue === 'guncotton' && short > 0 && /\bvan\b/i.test(itemName) && /donut/i.test(itemName) && sum(one) === 0 && !note) { counts = { Cinnamon: size }; short = 0; }
         // Big packs (12+): too many to spell out on the till, so whatever isn't specified is shared across the
         // flavours that were picked, so the box still adds up to its full size.
         if (short > 0 && size >= 12 && Object.keys(counts).length > 0) {
@@ -2281,6 +2284,7 @@ function rKpis(items) {
 function reportGroupOf(name) {
   const n = String(name);
   if (/sweets?\s*\(/i.test(n)) return null;   // cabinet sweets sold at the drinks screens
+  if (/\bvan\b/i.test(n)) return null;       // the donut van is its own thing
   if (/retail\s*coffee|coffee\s*beans?/i.test(n)) return 'retail';
   if (/cold|bottled|juice|shake|smoothie(?!\s*bowl)|signature|iced|soft\s*drink|sparkling/i.test(n)) return 'cold';
   if (/hot\s*(coffee|drinks?)|^coffee$|\btea|chai|hot\s*choc|beverage/i.test(n)) return 'hot';
