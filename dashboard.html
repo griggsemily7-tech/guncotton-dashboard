@@ -692,6 +692,29 @@ async function fillCardSplit(){
 
 // Roster tab: rostered wages for the next two weeks vs the usual sales for each weekday.
 // Cafe: three percentages: all staff, front of house and kitchen, each vs all sales.
+const SUG_SEEN = {};
+async function loadSuggestions(i, venue){
+  const box = document.getElementById('rsug-'+i); if(!box) return;
+  box.style.display = 'block';
+  const key = venue+'|'+box.dataset.date; if(SUG_SEEN[key] && Date.now()-SUG_SEEN[key].t < 60000){ box.innerHTML = SUG_SEEN[key].h; return; }
+  box.innerHTML = '<span style="color:var(--muted)">Working out how to reach the target…</span>';
+  try{
+    const r = await fetch('/api/roster-suggest?venue='+venue+'&date='+box.dataset.date, {cache:'no-store'}).then(x=>x.json());
+    const m = (n)=> '$'+Math.round(n).toLocaleString(), pc1 = (x)=> (x*100).toFixed(1)+'%';
+    let h = '';
+    if(r.error || r.note) h = '<span style="color:var(--muted)">'+escHtml(r.error || r.note)+'</span>';
+    else if(r.atTarget) h = '<b style="color:var(--good)">Already at target</b>';
+    else if(!(r.suggestions||[]).length) h = '<b>No safe cuts found.</b> <span style="color:var(--muted)">Any trim would leave a section uncovered or a busy time short.</span>';
+    else {
+      const verb = (s)=> s.action==='skip' ? 'Not needed ('+s.was+')' : s.action==='finish' ? 'Finish earlier: '+s.now+' <span style="color:var(--muted)">(was '+s.was+')</span>' : s.action==='start' ? 'Start later: '+s.now+' <span style="color:var(--muted)">(was '+s.was+')</span>' : 'Shorten: '+s.now+' <span style="color:var(--muted)">(was '+s.was+')</span>';
+      h = '<b>To get from '+pc1(r.wagePct)+' to about '+pc1(r.afterPct)+' (target '+r.target+'%):</b>'+
+        (r.suggestions||[]).map(s=>'<div style="display:flex;justify-content:space-between;gap:10px;margin-top:3px"><span>'+escHtml(s.name)+' <em style="color:var(--muted)">'+(venue==='guncotton' ? (s.section==='kitchen'?'kitchen':'front')+' · ' : '')+'</em>'+verb(s)+(s.draft?' <span style="color:var(--warn)">draft</span>':'')+'</span><span style="white-space:nowrap">−'+s.hoursSaved+'h'+(s.saves!=null ? ' · '+m(s.saves) : '')+'</span></div>').join('')+
+        (r.reached ? '' : '<div style="color:var(--muted);margin-top:4px">That is as far as it can safely go without leaving a section uncovered or a busy time short.</div>')+
+        '<div style="color:var(--muted);margin-top:4px">Starting point only: it takes the quietest times first and keeps front and kitchen covered. You know who is needed for what.</div>';
+    }
+    SUG_SEEN[key] = { t: Date.now(), h }; box.innerHTML = h;
+  }catch(e){ box.innerHTML = '<span style="color:var(--muted)">Not available</span>'; }
+}
 let ROSTER_SNAP = {};   // last roster seen, per venue, so a change made in Roubler can be pointed out
 let ROSTER_TIMER = null;
 async function loadRoster(fresh){
@@ -737,7 +760,7 @@ async function loadRoster(fresh){
       cells = '<span>'+(Math.round(d.hours*10)/10)+'</span><span>'+m(d.wages)+'</span><span>'+(d.usualSales ? m(d.usualSales) : '–')+'</span><span style="color:'+colour(d.wagePct)+';font-weight:700">'+pc(d.wagePct)+'</span>';
     }
     return '<div class="rrow'+(cafe?' cafe':'')+'" data-i="'+i+'"><span>'+dt+who+'</span>'+cells+'</div>'+
-      '<div class="rwho" id="rwho-'+i+'">'+extra+(people || '<div style="color:var(--muted)">Nothing rostered yet</div>')+'</div>';
+      '<div class="rwho" id="rwho-'+i+'">'+extra+(d.wagePct!=null && !isNaN(target) && d.wagePct*100 > target ? '<div id="rsug-'+i+'" data-date="'+d.date+'" style="margin:8px 0;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.12);font-size:13px;display:none"></div>' : '')+(people || '<div style="color:var(--muted)">Nothing rostered yet</div>')+'</div>';
   }).join('');
   html += '<div class="whonote" style="margin-top:10px">Expected take-ins = the average sales for the same weekday over its last 4 weeks (incl. GST). '+(cafe ? 'Kitchen food sales come from the cafe\'s Square categories (Kitchen Food, Kids Food and similar), so the front and kitchen percentages use only the days since the cafe moved to Square on 17 Nov. ' : '')+'Shifts marked <em style="color:var(--warn);font-style:normal">draft</em> aren\'t published yet. Public holidays and special events aren\'t allowed for.'+(data.pending ? ' Still loading some sales history – refresh in a moment.' : '')+'</div>';
   // Draft (not yet published) shifts, and anything that changed in Roubler since the last look.
@@ -768,7 +791,7 @@ async function loadRoster(fresh){
   el.innerHTML = top + todayHtml + html;
   const rb = document.getElementById('rosterRefresh'); if(rb) rb.onclick = ()=>{ rb.textContent = 'Checking…'; loadRoster(true); };
   clearTimeout(ROSTER_TIMER); ROSTER_TIMER = setTimeout(()=>{ const a = document.querySelector('.tab.active'); if(a && a.dataset.tab==='roster' && !document.hidden) loadRoster(); }, 60000);
-  el.querySelectorAll('.rrow').forEach(r=>{ r.onclick = ()=>{ const b = document.getElementById('rwho-'+r.dataset.i); b.style.display = b.style.display==='block' ? 'none' : 'block'; }; });
+  el.querySelectorAll('.rrow').forEach(r=>{ r.onclick = ()=>{ const b = document.getElementById('rwho-'+r.dataset.i); b.style.display = b.style.display==='block' ? 'none' : 'block'; if(b.style.display==='block') loadSuggestions(r.dataset.i, venue); }; });
 }
 
 // Weekly report tab: pick a week, view it, email it now, and see whether the email is set up.
