@@ -1246,6 +1246,78 @@ async function todayProjection(env, venue) {
       wages, wagePct: base > 0 ? wages / base : null, wagePctOnUsual: usualFull > 0 ? wages / usualFull : null, usingUsual: projectedSales == null, remaining, weeksUsed: totals.length };
   });
 }
+// Roster suggestions for one upcoming day: which shifts to trim (or drop) to bring the roster wage % down to the target,
+// taking the quietest parts of the usual day first and always keeping each section covered while the venue is trading.
+async function rosterSuggest(env, venue, date) {
+  const fc = await rosterForecast(env, venue, 14);
+  const day = (fc.days || []).find((d) => d.date === date);
+  if (!day) return { error: 'no roster for that day' };
+  let target = parseFloat(env.WAGE_TARGET) || 31;
+  try { const st = JSON.parse((await env.TOKENS.get('targets:v1')) || '{}'); if (parseFloat(st.wagetarget) > 0) target = parseFloat(st.wagetarget); } catch (e) {}
+  const S = day.usualSales;
+  if (!(S > 0)) return { target, note: 'No usual sales for this day yet.' };
+  // Usual sales by hour for this weekday (average of its last 4 trading weeks), split into 15-minute slots.
+  const hist = [];
+  for (let k = 1; k <= 6 && hist.length < 4; k++) {
+    const hd = addDaysStr(date, -7 * k); if (hd >= toBrisbane(new Date()).dateStr) continue;
+    const hrs = await cached(env, 'hsf2:' + venue + ':' + hd, 21600, () => hourlySalesFor(env, venue, hd)).catch(() => []);
+    if (hrs.reduce((a, h) => a + h.sales, 0) > 0) hist.push(hrs);
+  }
+  const SL = 96, sales = new Array(SL).fill(0);
+  hist.forEach((hrs) => hrs.forEach((h) => { for (let q = 0; q < 4; q++) sales[h.hour * 4 + q] += h.sales / 4 / hist.length; }));
+  const tot = sales.reduce((a, b) => a + b, 0) || 1; for (let i = 0; i < SL; i++) sales[i] *= S / tot;   // scale to the expected day total
+  const slotOf = (iso) => { const b = toBrisbane(new Date(iso)); return b.hour * 4 + Math.floor(new Date(iso).getUTCMinutes() / 15); };
+  const ppl = (day.people || []).map((p, i) => ({ i, name: p.name, section: p.section || 'foh', a: slotOf(p.start), b: slotOf(p.end), hours: p.hours, cost: p.cost || 0, draft: !!p.draft, start: p.start, end: p.end }))
+    .filter((p) => p.b > p.a);
+  const perSlot = (p) => (p.hours > 0 ? p.cost / p.hours / 4 : 0);
+  const first = sales.findIndex((x) => x > 0), last = SL - 1 - [...sales].reverse().findIndex((x) => x > 0);
+  const must = (s) => first >= 0 && s >= first - 4 && s <= last + 2;   // while trading (an hour before it opens to half an hour after)
+  const cnt = (sec) => { const c = new Array(SL).fill(0); ppl.forEach((p) => { if (p.removed) return; if (sec && p.section !== sec) return; for (let s = p.a; s < p.b; s++) c[s]++; }); return c; };
+  const wagesNow = () => ppl.reduce((t, p) => t + (p.removed ? 0 : perSlot(p) * (p.b - p.a)), 0);
+  const base = wagesNow();
+  const goal = target / 100 * S;
+  if (base <= goal) return { target, wages: day.wages, usual: S, wagePct: day.wages / S, atTarget: true, suggestions: [] };
+  // Don't let any quarter-hour get much busier per person than the day's busier moments already are.
+  const loads = []; { const c = cnt(null); for (let s = 0; s < SL; s++) if (c[s] > 0 && sales[s] > 0) loads.push(sales[s] / c[s]); }
+  loads.sort((a, b) => a - b);
+  const cap = (loads[Math.floor(loads.length * 0.8)] || Infinity) * 1.2;
+  const orig = ppl.map((p) => ({ a: p.a, b: p.b }));
+  let guard = 0;
+  while (wagesNow() > goal && guard++ < 60) {
+    const all = cnt(null), secC = { foh: cnt('foh'), kitchen: cnt('kitchen') };
+    let best = null;
+    const consider = (p, kind, from, to) => {   // slots [from, to) would be given up
+      let lost = 0, n = to - from; if (n <= 0) return;
+      for (let s = from; s < to; s++) {
+        if (must(s) && secC[p.section][s] - 1 < 1) return;                       // keep each section covered while open
+        if (sales[s] > 0 && (all[s] - 1 < 1 || sales[s] / (all[s] - 1) > cap)) return;   // never leave a busy moment short
+        lost += all[s] > 0 ? sales[s] / all[s] : 0;
+      }
+      const saving = perSlot(p) * n, score = (lost / n) / (saving || 1);          // least sales lost per dollar saved
+      if (!best || score < best.score) best = { p, kind, from, to, saving, score };
+    };
+    ppl.forEach((p) => {
+      if (p.removed) return;
+      if (p.b - p.a > 12) { consider(p, 'finish', p.b - 2, p.b); consider(p, 'start', p.a, p.a + 2); }   // keep shifts at least 3 hours
+      if (p.b - p.a <= 20) consider(p, 'skip', p.a, p.b);   // only shifts of 5 hours or less are suggested as not needed; longer ones are trimmed instead
+    });
+    if (!best) break;
+    if (best.kind === 'finish') best.p.b -= 2; else if (best.kind === 'start') best.p.a += 2; else best.p.removed = true;
+    best.p.touched = true;
+  }
+  const q2t = (q) => { const m = q * 15, h = Math.floor(m / 60), mm = m % 60; return (h % 12 || 12) + (mm ? ':' + String(mm).padStart(2, '0') : '') + (h < 12 ? 'am' : 'pm'); };
+  const out = [];
+  ppl.forEach((p, k) => {
+    if (!p.touched) return;
+    const o = orig[k], saved = p.removed ? perSlot(p) * (o.b - o.a) : perSlot(p) * ((o.b - o.a) - (p.b - p.a));
+    if (!(saved > 0)) return;
+    out.push({ name: p.name, section: p.section, draft: p.draft, action: p.removed ? 'skip' : (p.a !== o.a && p.b !== o.b ? 'both' : p.b !== o.b ? 'finish' : 'start'),
+      was: q2t(o.a) + ' – ' + q2t(o.b), now: p.removed ? null : q2t(p.a) + ' – ' + q2t(p.b), hoursSaved: Math.round(((o.b - o.a) - (p.removed ? 0 : p.b - p.a)) / 4 * 100) / 100, saves: Math.round(saved * 100) / 100 });
+  });
+  out.sort((x, y) => y.saves - x.saves);
+  const after = wagesNow();
+  return { target, wages: day.wages, usual: S, wagePct: day.wages / S, afterWages: after, afterPct: after / S, reached: after <= goal, suggestions: out };
+}
 async function rosterForecast(env, venue, days, startToday) {   // startToday: begin with today instead of tomorrow
   const today = toBrisbane(new Date()).dateStr, from = startToday ? today : addDaysStr(today, 1), to = addDaysStr(today, startToday ? days - 1 : days);
   return cached(env, 'rfc13:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
@@ -4085,6 +4157,15 @@ export default {
       if (url.searchParams.get('fresh') === '1') { const k = 'tdp1:' + venue + ':' + toBrisbane(new Date()).dateStr; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }
       try { const r = await todayProjection(env, venue); return json(owner ? r : { ...r, remaining: r.remaining.map(({ saves, pctIfHome, ...rest }) => rest) }); }
       catch (e) { return json({ error: String(e && e.message || e).slice(0, 200) }); }
+    }
+    if (path === '/api/roster-suggest') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton', date = url.searchParams.get('date') || '';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ error: 'bad date' }, 400);
+      try {
+        const r = await cached(env, 'rsg1:' + venue + ':' + date, 60, () => rosterSuggest(env, venue, date));
+        return json(owner ? r : { ...r, wages: undefined, afterWages: undefined, suggestions: (r.suggestions || []).map(({ saves, ...rest }) => rest) });
+      } catch (e) { return json({ error: String(e && e.message || e).slice(0, 200) }); }
     }
     if (path === '/api/roster-forecast') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
