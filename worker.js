@@ -2302,15 +2302,17 @@ async function reportBreakdown(env, venue, date) {
   return slim;
 }
 
-async function buildWeekReport(env, weekStart) {
-  const from = weekStart, to = addDaysStr(weekStart, 6), pFrom = addDaysStr(weekStart, -7), pTo = addDaysStr(weekStart, -1), dates = listDates(from, to);
+// range = { from, to } builds a short "daily summary" for just those days (compared with the same weekdays a week earlier, takings from the till rather than Xero).
+async function buildWeekReport(env, weekStart, range) {
+  const from = range ? range.from : weekStart, to = range ? range.to : addDaysStr(weekStart, 6), pFrom = addDaysStr(from, -7), pTo = range ? addDaysStr(to, -7) : addDaysStr(weekStart, -1), dates = listDates(from, to);
   const budget = { left: 80 };
   const [wWeek, wPrev] = await Promise.all([roublerWages(env, from, to).catch(() => null), roublerWages(env, pFrom, pTo).catch(() => null)]);
-  const out = { from, to, generatedAt: new Date().toISOString(), target: 31, venues: [] };
+  const out = { from, to, generatedAt: new Date().toISOString(), target: 31, venues: [], titlePrefix: range ? 'Daily summary' : 'Weekly summary' };
   try { const st = JSON.parse((await env.TOKENS.get('targets:v1')) || '{}'); out.target = parseFloat(st.wagetarget) || parseFloat(env.WAGE_TARGET) || 31; } catch (e) { out.target = parseFloat(env.WAGE_TARGET) || 31; }
   for (const [venue, label] of REPORT_VENUES) {
     let ids = null; try { ids = await Promise.all((VENUE_TRACKING_OPTIONS[venue] || []).map((n) => getTrackingIds(env, 'Location', n))); } catch (e) {}
     const [cur, prev] = await Promise.all([slot(env, from, to, ids, venue, budget).catch(() => ({})), slot(env, pFrom, pTo, ids, venue, budget).catch(() => ({}))]);
+    if (range) { cur.accounting = null; prev.accounting = null; }   // Xero won't have these days yet: use the till
     const salesDays = async (a, b) => { try { return (venue === 'guncotton' ? await gcDaily(env, a, b, budget) : await squareDailySummary(env, a, b, budget, 'doughgirlz')).days; } catch (e) { return []; } };
     const [sd, psd] = await Promise.all([salesDays(from, to), salesDays(pFrom, pTo)]);
     const sBy = {}, pBy = {}; sd.forEach((d) => { sBy[d.date] = d; }); psd.forEach((d) => { pBy[d.date] = d; });
@@ -2503,7 +2505,7 @@ function rDayCompact(v, d, t) {
 }
 // One email per venue: that venue's week summary, then a section for each day.
 function renderVenueEmailHtml(data, idx, opts) {
-  opts = opts || {}; const v = data.venues[idx], t = data.target, title = 'Weekly summary · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short', year: 'numeric' });
+  opts = opts || {}; const v = data.venues[idx], t = data.target, title = (data.titlePrefix || 'Weekly summary') + ' · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short', year: 'numeric' });
   let body = '<div class="c"><div style="font-size:22px;font-weight:bold;color:' + R.navy + '">Gun Cotton Coffee Roastery</div><div style="font-size:15px;color:' + R.muted + '">' + title + '</div>' +
     '<div style="font-size:12px;color:' + R.muted + ';padding-top:2px">All dollar figures include GST. Wages include super and holiday & sick pay, and exclude bonuses paid in pay runs.</div></div>';
   if (opts.part !== 'days') body += rVenueSummary(v, t, false);
@@ -2515,7 +2517,7 @@ function renderVenueEmailHtml(data, idx, opts) {
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + rEsc(title) + '</title><style>' + R_CSS + '</style></head><body style="margin:0;padding:0;background:#fff"><div style="max-width:780px;margin:0 auto;padding:16px">' + body + '</div></body></html>';
 }
 function renderWeekReportHtml(data, opts) {
-  opts = opts || {}; const t = data.target, title = 'Weekly summary · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short', year: 'numeric' });
+  opts = opts || {}; const t = data.target, title = (data.titlePrefix || 'Weekly summary') + ' · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short', year: 'numeric' });
   let body = '<div style="font-family:Arial,Helvetica,sans-serif"><div style="font-size:24px;font-weight:bold;color:' + R.navy + '">Gun Cotton Coffee Roastery</div><div style="font-size:15px;color:' + R.muted + ';margin-bottom:4px">' + title + '</div>' +
     '<div style="font-size:12px;color:' + R.muted + '">All dollar figures include GST. Wages include super and holiday & sick pay, and exclude bonuses paid in pay runs.</div></div>';
   data.venues.forEach((v, i) => { body += rVenueSummary(v, t, i > 0); });
@@ -2545,15 +2547,21 @@ async function sendEmailNow(env, m) {
   if (!res.ok) return { ok: false, error: 'Resend said no (' + res.status + '): ' + String(j.message || j.error || '').slice(0, 200) };
   return { ok: true, via: 'resend', id: j.id || null };
 }
+// ?from=YYYY-MM-DD&to=YYYY-MM-DD (to is optional) -> { from, to } for a short daily report, or null.
+function dayRangeFrom(sp) {
+  const f = sp.get('from'), t = sp.get('to') || f, ok = (x) => /^\d{4}-\d{2}-\d{2}$/.test(x || '');
+  if (!ok(f) || !ok(t) || t < f || listDates(f, t).length > 14) return null;
+  return { from: f, to: t };
+}
 async function sendWeeklyReport(env, weekStart, opts) {
   opts = opts || {};
   if (!emailMethod(env)) return { ok: false, error: 'No email sending is set up yet (add GMAIL_SCRIPT_URL and GMAIL_SCRIPT_SECRET, or RESEND_API_KEY, in Cloudflare)' };
   const to = String(env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean);
   if (!to.length) return { ok: false, error: 'REPORT_EMAIL_TO is not set in Cloudflare yet' };
-  const week = weekStart || lastWeekStart(), data = await buildWeekReport(env, week);
-  const link = (env.PUBLIC_URL ? '<b>Prefer one page per day to print or save as a PDF?</b> The attached file has everything for both venues, or <a href="' + rEsc(env.PUBLIC_URL) + '/report?week=' + week + '">open it in the dashboard</a> (you\'ll need to sign in).' : 'The attached file has the full report for both venues, one page per day, ready to print or save as a PDF.');
+  const week = opts.range ? opts.range.from : (weekStart || lastWeekStart()), data = await buildWeekReport(env, week, opts.range || null);
+  const link = (env.PUBLIC_URL ? '<b>Prefer one page per day to print or save as a PDF?</b> The attached file has everything for both venues, or <a href="' + rEsc(env.PUBLIC_URL) + (opts.range ? '/report?from=' + opts.range.from + '&to=' + opts.range.to : '/report?week=' + week) + '">open it in the dashboard</a> (you\'ll need to sign in).' : 'The attached file has the full report for both venues, one page per day, ready to print or save as a PDF.');
   const fullHtml = renderWeekReportHtml(data, { full: true, printBar: true });
-  const name = 'Weekly-report-' + week;
+  const name = opts.range ? 'Daily-report-' + opts.range.from + (opts.range.to !== opts.range.from ? '-to-' + opts.range.to : '') : 'Weekly-report-' + week;
   const attachments = [{ filename: name + '.html', content: b64encode(new TextEncoder().encode(fullHtml)) }];
   let pdfNote = '';
   if (env.CF_ACCOUNT_ID && env.CF_API_TOKEN) {   // optional: a real PDF with a page per day (Cloudflare Browser Rendering)
@@ -2566,7 +2574,7 @@ async function sendWeeklyReport(env, weekStart, opts) {
   // Gmail cuts an email off after about 100KB (phones show "View entire message"). If a venue's email gets near that, it goes as two: the summary, then the day by day.
   const limit = (parseInt(env.REPORT_SPLIT_KB, 10) || 88) * 1024, otherLink = 'The full report for both venues (one page per day) is attached to the other email, <b>' + rEsc(data.venues[0].label) + '</b>.', parts = [];
   data.venues.forEach((v, idx) => {
-    const lk = idx === 0 ? link : otherLink, subj = 'Weekly summary · ' + v.label + ' · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short' }), whole = renderVenueEmailHtml(data, idx, { link: lk });
+    const lk = idx === 0 ? link : otherLink, subj = (data.titlePrefix || 'Weekly summary') + ' · ' + v.label + ' · ' + rDate(data.from, { day: 'numeric', month: 'short' }) + ' – ' + rDate(data.to, { day: 'numeric', month: 'short' }), whole = renderVenueEmailHtml(data, idx, { link: lk });
     if (whole.length > limit) { parts.push({ subject: subj + ' (1 of 2: summary)', html: renderVenueEmailHtml(data, idx, { link: lk, part: 'summary' }) }, { subject: subj + ' (2 of 2: day by day)', html: renderVenueEmailHtml(data, idx, { part: 'days' }) }); }
     else parts.push({ subject: subj, html: whole });
   });
@@ -3532,6 +3540,11 @@ function cleanOrderConfig(b) {
 export default {
   // Once a week (see the cron time in wrangler.toml) the weekly report is emailed.
   async scheduled(event, env, ctx) {
+    // One-off: Wednesday 23 Dec 2026 3:15pm Brisbane, a daily summary of that day for the meeting (cron "15 5 23 12 *", UTC).
+    if (event && event.cron === '15 5 23 12 *') {
+      if (toBrisbane(new Date()).dateStr === '2026-12-23') ctx.waitUntil(sendWeeklyReport(env, null, { range: { from: '2026-12-23', to: '2026-12-23' } }).then((r) => env.TOKENS.put('report:last', JSON.stringify({ at: new Date().toISOString(), daily: true, ...r }))).catch((e) => env.TOKENS.put('report:last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: String(e && e.message || e).slice(0, 300) }))));
+      return;
+    }
     // The daily staff reminders run on their own schedule (see [triggers] in wrangler.toml); everything else is the weekly report.
     if (event && event.cron === PEOPLE_CRON) {
       const failMail = (msg) => { const to = String(env.REPORT_EMAIL_TO || '').split(/[,;\s]+/).filter(Boolean); return (emailMethod(env) && to.length) ? sendEmailNow(env, { to, subject: 'Staff reminders did not run today', html: '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px">The daily staff reminders (reviews and birthdays) could not run this morning.<br><br>Reason: ' + rEsc(msg) + '<br><br>This is usually the Roubler connection. If the wages on the dashboard have also stopped updating, Roubler needs reconnecting.</div>', attachments: [] }).catch(() => {}) : Promise.resolve(); };
@@ -4114,9 +4127,15 @@ export default {
     }
     if (path === '/report') {
       if (!loggedIn) return Response.redirect(url.origin + '/', 302);
-      const wk = url.searchParams.get('week'), week = /^\d{4}-\d{2}-\d{2}$/.test(wk || '') ? mondayOf(wk) : lastWeekStart();
-      try { const data = await cached(env, 'rptdata3:' + week, 600, () => buildWeekReport(env, week)); return htmlResponse(renderWeekReportHtml(data, { full: true, printBar: true })); }
+      const wk = url.searchParams.get('week'), week = /^\d{4}-\d{2}-\d{2}$/.test(wk || '') ? mondayOf(wk) : lastWeekStart(), rg = dayRangeFrom(url.searchParams);
+      try { const data = rg ? await buildWeekReport(env, rg.from, rg) : await cached(env, 'rptdata3:' + week, 600, () => buildWeekReport(env, week)); return htmlResponse(renderWeekReportHtml(data, { full: true, printBar: true })); }
       catch (e) { return htmlResponse('<p style="font-family:Arial">The report could not be built: ' + rEsc(String(e && e.message || e)) + '</p>'); }
+    }
+    if (path === '/api/send-day-report' && request.method === 'POST') {
+      if (!loggedIn) return json({ error: 'auth' }, 401);
+      const rg = dayRangeFrom(url.searchParams); if (!rg) return json({ ok: false, error: 'Pick a from and to date (to must not be before from, and at most 14 days).' });
+      try { const r = await sendWeeklyReport(env, null, { range: rg }); return json(r); }
+      catch (e) { return json({ ok: false, error: String(e && e.message || e).slice(0, 300) }); }
     }
     if (path === '/api/send-weekly-report' && request.method === 'POST') {
       if (!loggedIn) return json({ error: 'auth' }, 401);
