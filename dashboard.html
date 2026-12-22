@@ -757,7 +757,7 @@ async function loadRoster(fresh){
     let cells, extra = '';
     if(cafe){
       cells = '<span>'+(d.usualSales ? m(d.usualSales) : '–')+'</span><span>'+m(d.wages)+'</span><span style="color:'+colour(d.wagePct)+';font-weight:700">'+pc(d.wagePct)+'</span><span>'+pc(d.fohPct)+'</span><span>'+pc(d.kitchenPct)+'</span>';
-      extra = '<div class="whonote" style="margin:0 0 8px">Expected take-ins '+(d.usualSales? m(d.usualSales):'–')+' · usual kitchen food '+(d.usualKitchen!=null? m(d.usualKitchen):'not enough history yet')+' · front of house wages '+m(d.fohWages)+' · kitchen wages '+m(d.kitchenWages)+'</div>';
+      extra = '<div class="whonote" style="margin:0 0 8px">'+(d.basis&&d.basis.length?'How the expected take-ins were worked out: '+d.basis.map(b=>b.date.slice(5)+' '+m(b.sales)).join(', ')+' → average '+m(d.usualPlain)+' × recent trading '+(d.trendFactor||1).toFixed(2)+'<br>':'')+'Expected take-ins '+(d.usualSales? m(d.usualSales):'–')+' · usual kitchen food '+(d.usualKitchen!=null? m(d.usualKitchen):'not enough history yet')+' · front of house wages '+m(d.fohWages)+' · kitchen wages '+m(d.kitchenWages)+'</div>';
     } else {
       cells = '<span>'+(Math.round(d.hours*10)/10)+'</span><span>'+m(d.wages)+'</span><span>'+(d.usualSales ? m(d.usualSales) : '–')+'</span><span style="color:'+colour(d.wagePct)+';font-weight:700">'+pc(d.wagePct)+'</span>';
     }
