@@ -788,7 +788,9 @@ const FINISHED_AT = [
 // Skipped automatically if the person does have a timesheet or clock that day, so nothing is counted twice.
 // section (Gun Cotton only): 'foh' or 'kitchen'.
 const MANUAL_SHIFTS = [
-  { name: 'emily griggs', date: '2026-12-20', from: '08:00', to: '12:30', venue: 'guncotton', section: 'foh' }
+  { name: 'emily griggs', date: '2026-12-20', from: '08:00', to: '12:30', venue: 'guncotton', section: 'foh' },
+  // to: 'now' = still working (only works for today; once she finishes, put the real finish time in).
+  { name: 'queila souza', date: '2026-12-22', from: '09:30', to: 'now', venue: 'guncotton', section: 'foh' }
 ];
 const NOT_WORKED = [
   { name: 'jacinta borges', from: '2026-11-10', to: '2026-11-10' },
@@ -952,7 +954,7 @@ function spreadHourly(map, r, total, day) {
 }
 async function roublerWages(env, from, to) {
   const incToday = to >= toBrisbane(new Date()).dateStr;
-  return cached(env, 'rbw55:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
+  return cached(env, 'rbw56:' + from + ':' + to, incToday ? 60 : 3600, async () => {   // today refreshes every minute, so an early clock-out shows up quickly
     const token = await roublerRefresh(env);
     const today = toBrisbane(new Date()).dateStr;
     const start = from + 'T00:00:00+10:00', end = to + 'T23:59:59+10:00';
@@ -1085,7 +1087,9 @@ async function roublerWages(env, from, to) {
     MANUAL_SHIFTS.filter((m) => m.date >= from && m.date <= to).forEach((m) => {
       const eid = Object.keys(nameOf).find((k) => nameOf[k] === nameKey(m.name));
       if (!eid || rows.some((r) => r.employee && nk(r.employee.id) === nameKey(m.name) && toBrisbane(new Date(r.startTime)).dateStr === m.date)) return;
-      const st = new Date(m.date + 'T' + m.from + ':00+10:00'), en = new Date(m.date + 'T' + m.to + ':00+10:00');
+      const st = new Date(m.date + 'T' + m.from + ':00+10:00');
+      const en = m.to === 'now' ? (toBrisbane(new Date()).dateStr === m.date ? new Date() : null) : new Date(m.date + 'T' + m.to + ':00+10:00');
+      if (!en || !(en > st)) return;
       rows.push({ kind: 'timesheet', employee: { id: eid, fullName: m.name.replace(/\b\w/g, (c) => c.toUpperCase()) }, startTime: st.toISOString(), endTime: en.toISOString(), hours: (en - st) / 3600000, cost: null,
         location: { name: m.venue === 'guncotton' ? 'Gun Cotton' : 'Doughgirlz' }, position: { name: m.section === 'kitchen' ? 'Kitchen' : 'Front of house' }, _ov: { venue: m.venue, section: m.section || 'foh' } });
     });
@@ -1320,7 +1324,7 @@ async function rosterSuggest(env, venue, date) {
 }
 async function rosterForecast(env, venue, days, startToday) {   // startToday: begin with today instead of tomorrow
   const today = toBrisbane(new Date()).dateStr, from = startToday ? today : addDaysStr(today, 1), to = addDaysStr(today, startToday ? days - 1 : days);
-  return cached(env, 'rfc14:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
+  return cached(env, 'rfc15:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -1373,7 +1377,7 @@ async function rosterForecast(env, venue, days, startToday) {   // startToday: b
       d.people.push({ name: String(x.employee.fullName || '').replace(/\s+/g, ' ').trim(), start: x.startTime, end: x.endTime, hours: x.hours, cost: total, section: cls.section, draft: x.published === false, estimated: est });
     });
     // The usual sales for each weekday: the average of that weekday over its last 4 occurrences (incl. GST).
-    const hFrom = addDaysStr(today, -35), hTo = addDaysStr(today, -1), budget = { left: 25 };
+    const hFrom = addDaysStr(today, -42), hTo = addDaysStr(today, -1), budget = { left: 25 };
     let hist = { days: [], pending: 0 };
     try { hist = venue === 'guncotton' ? await gcDaily(env, hFrom, hTo, budget) : await squareDailySummary(env, hFrom, hTo, budget, 'doughgirlz'); } catch (e) {}
     const sales = {}; hist.days.forEach((d) => { sales[d.date] = (sales[d.date] || 0) + d.sales * 1.1; });
@@ -1386,17 +1390,24 @@ async function rosterForecast(env, venue, days, startToday) {   // startToday: b
         kd.days.forEach((d) => { kitchen[d.date] = Object.entries(d.cats || {}).reduce((a, [n, c]) => a + (KITCHEN_FOOD_RE.test(n) ? (c.gross || 0) : 0), 0); });
       } catch (e) {}
     }
-    // Recent trend: are the last 7 days busier or quieter than each of those days would normally be (against the same weekday's
-    // earlier weeks)? If so, the expected take-ins for upcoming days are nudged the same way (damped, and kept within +/-15%).
-    let trendA = 0, trendB = 0, trendN = 0;
-    for (let k = 1; k <= 7; k++) {
-      const t = addDaysStr(today, -k); if (!(sales[t] > 0)) continue;
-      const prior = []; for (let j = 1; j <= 4; j++) { const p = addDaysStr(t, -7 * j); if (sales[p] > 0) prior.push(sales[p]); }
-      if (prior.length < 2) continue;
-      trendA += sales[t]; trendB += prior.reduce((a, b) => a + b, 0) / prior.length; trendN++;
-    }
-    const trendRatio = trendN >= 3 && trendB > 0 ? trendA / trendB : 1;
-    const trendFactor = Math.max(0.85, Math.min(1.15, 1 + 0.7 * (trendRatio - 1)));
+    // Recent trend: are the days just before today busier or quieter than each of those days would normally be (against the same
+    // weekday's earlier weeks)? Looks at the last 3 days and the last 7 days (half each, so a sudden change shows quickly but one odd
+    // day can't swing it). The expected take-ins for upcoming days move by that much (kept within -25% / +35%).
+    const trendOver = (n) => {
+      let A = 0, B = 0, N = 0;
+      for (let k = 1; k <= n; k++) {
+        const t = addDaysStr(today, -k); if (!(sales[t] > 0)) continue;
+        const prior = []; for (let j = 1; j <= 4; j++) { const p = addDaysStr(t, -7 * j); if (sales[p] > 0) prior.push(sales[p]); }
+        if (prior.length < 2) continue;
+        A += sales[t]; B += prior.reduce((x, y) => x + y, 0) / prior.length; N++;
+      }
+      return { A, B, N };
+    };
+    const t3 = trendOver(3), t7 = trendOver(7);
+    const r7 = t7.N >= 3 && t7.B > 0 ? t7.A / t7.B : 1;
+    const r3 = t3.N >= 2 && t3.B > 0 ? t3.A / t3.B : r7;
+    const trendRatio = 0.5 * r7 + 0.5 * r3, trendN = t7.N;
+    const trendFactor = Math.max(0.75, Math.min(1.35, 1 + 0.9 * (trendRatio - 1)));
     const out = [];
     for (let d = from; d <= to; d = addDaysStr(d, 1)) {
       const r = byDay[d] || { date: d, wages: 0, hours: 0, sections: { foh: 0, kitchen: 0 }, people: [] };
@@ -4183,7 +4194,7 @@ export default {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton';
       const days = Math.max(1, Math.min(21, parseInt(url.searchParams.get('days') || '14', 10) || 14));
-      if (url.searchParams.get('fresh') === '1') { const k = 'rfc14:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
+      if (url.searchParams.get('fresh') === '1') { const k = 'rfc15:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
       try { const r = await rosterForecast(env, venue, days); return json(owner ? r : { ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest), draftWages: undefined })) }); }
       catch (e) { return json({ error: String(e && e.message || e) }); }
     }
