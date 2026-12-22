@@ -1324,7 +1324,7 @@ async function rosterSuggest(env, venue, date) {
 }
 async function rosterForecast(env, venue, days, startToday) {   // startToday: begin with today instead of tomorrow
   const today = toBrisbane(new Date()).dateStr, from = startToday ? today : addDaysStr(today, 1), to = addDaysStr(today, startToday ? days - 1 : days);
-  return cached(env, 'rfc17:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
+  return cached(env, 'rfc18:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -1414,7 +1414,7 @@ async function rosterForecast(env, venue, days, startToday) {   // startToday: b
     const out = [];
     for (let d = from; d <= to; d = addDaysStr(d, 1)) {
       const r = byDay[d] || { date: d, wages: 0, hours: 0, sections: { foh: 0, kitchen: 0 }, people: [] };
-      const same = []; for (let k = 1; k <= 6 && same.length < 4; k++) { const hd = addDaysStr(d, -7 * k); if (hd < today && sales[hd] > 0) same.push(sales[hd]); }
+      const same = [], sameDates = []; for (let k = 1; k <= 6 && same.length < 4; k++) { const hd = addDaysStr(d, -7 * k); if (hd < today && sales[hd] > 0) { same.push(sales[hd]); sameDates.push(hd); } }
       const usualPlain = same.length ? same.reduce((a, b) => a + b, 0) / same.length : null;
       const usual = usualPlain != null ? usualPlain * trendFactor : null;
       r.people.sort((a, b) => String(a.start).localeCompare(String(b.start)) || a.name.localeCompare(b.name));
@@ -1423,7 +1423,7 @@ async function rosterForecast(env, venue, days, startToday) {   // startToday: b
       const kDates = []; for (let k = 1; k <= 6 && kDates.length < 4; k++) { const hd = addDaysStr(d, -7 * k); if (hd < today && sales[hd] > 0 && kitchen[hd] != null) kDates.push(hd); }
       const usualKitchen = kDates.length ? kDates.reduce((a, hd) => a + kitchen[hd], 0) / kDates.length * trendFactor : null;
       const usualNoKitchen = kDates.length ? kDates.reduce((a, hd) => a + (sales[hd] - kitchen[hd]), 0) / kDates.length * trendFactor : null;
-      out.push({ ...r, usualSales: usual, usualPlain, weeksUsed: same.length, wagePct: usual ? r.wages / usual : null,
+      out.push({ ...r, basis: sameDates.map((x) => ({ date: x, sales: sales[x] })), trendFactor, usualSales: usual, usualPlain, weeksUsed: same.length, wagePct: usual ? r.wages / usual : null,
         usualKitchen, usualNoKitchen, kitchenWeeks: kDates.length, fohWages: r.sections.foh, kitchenWages: r.sections.kitchen,
         fohPct: usual > 0 ? r.sections.foh / usual : null, kitchenPct: usual > 0 ? r.sections.kitchen / usual : null,
         weekday: new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'long', timeZone: 'UTC' }) });
@@ -4197,7 +4197,7 @@ export default {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton';
       const days = Math.max(1, Math.min(21, parseInt(url.searchParams.get('days') || '14', 10) || 14));
-      if (url.searchParams.get('fresh') === '1') { const k = 'rfc17:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
+      if (url.searchParams.get('fresh') === '1') { const k = 'rfc18:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
       try { const r = await rosterForecast(env, venue, days); return json(owner ? r : { ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest), draftWages: undefined })) }); }
       catch (e) { return json({ error: String(e && e.message || e) }); }
     }
