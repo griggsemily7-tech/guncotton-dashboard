@@ -1324,7 +1324,7 @@ async function rosterSuggest(env, venue, date) {
 }
 async function rosterForecast(env, venue, days, startToday) {   // startToday: begin with today instead of tomorrow
   const today = toBrisbane(new Date()).dateStr, from = startToday ? today : addDaysStr(today, 1), to = addDaysStr(today, startToday ? days - 1 : days);
-  return cached(env, 'rfc16:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
+  return cached(env, 'rfc17:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -1394,8 +1394,8 @@ async function rosterForecast(env, venue, days, startToday) {   // startToday: b
       } catch (e) {}
     }
     // Recent trend: are the days just before today busier or quieter than each of those days would normally be (against the same
-    // weekday's earlier weeks)? Looks at the last 3 days and the last 7 days (half each, so a sudden change shows quickly but one odd
-    // day can't swing it). The expected take-ins for upcoming days move by that much (kept within -25% / +35%).
+    // weekday's earlier weeks)? Looks at the last 3 days and the last 7 days (70% the last 3 days, 30% the last 7, so a sudden change shows quickly).
+    // The expected take-ins for upcoming days move by that much (kept within -40% / +100%).
     const trendOver = (n) => {
       let A = 0, B = 0, N = 0;
       for (let k = todayDone ? 0 : 1; k <= (todayDone ? n - 1 : n); k++) {
@@ -1409,8 +1409,8 @@ async function rosterForecast(env, venue, days, startToday) {   // startToday: b
     const t3 = trendOver(3), t7 = trendOver(7);
     const r7 = t7.N >= 3 && t7.B > 0 ? t7.A / t7.B : 1;
     const r3 = t3.N >= 2 && t3.B > 0 ? t3.A / t3.B : r7;
-    const trendRatio = 0.5 * r7 + 0.5 * r3, trendN = t7.N;
-    const trendFactor = Math.max(0.75, Math.min(1.35, 1 + 0.9 * (trendRatio - 1)));
+    const trendRatio = 0.3 * r7 + 0.7 * r3, trendN = t7.N;
+    const trendFactor = Math.max(0.6, Math.min(2, trendRatio));
     const out = [];
     for (let d = from; d <= to; d = addDaysStr(d, 1)) {
       const r = byDay[d] || { date: d, wages: 0, hours: 0, sections: { foh: 0, kitchen: 0 }, people: [] };
@@ -4197,7 +4197,7 @@ export default {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton';
       const days = Math.max(1, Math.min(21, parseInt(url.searchParams.get('days') || '14', 10) || 14));
-      if (url.searchParams.get('fresh') === '1') { const k = 'rfc16:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
+      if (url.searchParams.get('fresh') === '1') { const k = 'rfc17:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
       try { const r = await rosterForecast(env, venue, days); return json(owner ? r : { ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest), draftWages: undefined })) }); }
       catch (e) { return json({ error: String(e && e.message || e) }); }
     }
