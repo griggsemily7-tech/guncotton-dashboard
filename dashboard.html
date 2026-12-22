@@ -208,6 +208,12 @@
     <button id="reportView" class="btn">View report</button>
     <button id="reportEmail" class="btn">Email it to me now</button>
   </div>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px">
+    <label style="color:var(--muted)">Just these days <input type="date" id="dayFrom" style="margin-left:6px"></label>
+    <label style="color:var(--muted)">to <input type="date" id="dayTo" style="margin-left:6px"></label>
+    <button id="dayView" class="btn">View</button>
+    <button id="dayEmail" class="btn">Email daily summary</button>
+  </div>
   <div id="reportMsg" style="min-height:20px;margin-bottom:10px"></div>
   <div id="reportStatus" style="color:var(--muted);font-size:13px;line-height:1.7"></div>
 </div>
@@ -813,6 +819,17 @@ async function loadReportTab(){
     if(last){ for(let i=0;i<10;i++){ const d = new Date(last+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()-7*i); const v = d.toISOString().slice(0,10);
       sel.add(new Option(d.toLocaleDateString('en-AU',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})+(i===0?' (last week)':''), v)); } }
   }
+  const dF = document.getElementById('dayFrom'), dT = document.getElementById('dayTo');
+  if(!dF.value){ const y = new Date(Date.now()+10*3600000), s = y.toISOString().slice(0,10); dF.value = s; dT.value = s; }
+  document.getElementById('dayView').onclick = ()=> window.open('/report?from='+dF.value+'&to='+(dT.value||dF.value), '_blank');
+  document.getElementById('dayEmail').onclick = async ()=>{
+    msg.style.color = 'var(--muted)'; msg.textContent = 'Building the daily summary and sending it… this can take a minute.';
+    try{
+      const r = await fetch('/api/send-day-report?from='+dF.value+'&to='+(dT.value||dF.value), {method:'POST'}).then(x=>x.json());
+      if(r.ok){ msg.style.color = 'var(--good)'; msg.textContent = 'Sent '+(r.emails||1)+' email'+((r.emails||1)===1?'':'s')+' to '+r.to.join(', ')+'.'; }
+      else { msg.style.color = 'var(--bad)'; msg.textContent = r.error || 'It did not send.'; }
+    }catch(e){ msg.style.color = 'var(--bad)'; msg.textContent = 'It did not send.'; }
+  };
   document.getElementById('reportView').onclick = ()=> window.open('/report?week='+sel.value, '_blank');
   document.getElementById('reportEmail').onclick = async ()=>{
     msg.style.color = 'var(--muted)'; msg.textContent = 'Building the report and sending it… this can take a minute.';
