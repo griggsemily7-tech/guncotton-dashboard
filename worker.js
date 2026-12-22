@@ -1324,7 +1324,7 @@ async function rosterSuggest(env, venue, date) {
 }
 async function rosterForecast(env, venue, days, startToday) {   // startToday: begin with today instead of tomorrow
   const today = toBrisbane(new Date()).dateStr, from = startToday ? today : addDaysStr(today, 1), to = addDaysStr(today, startToday ? days - 1 : days);
-  return cached(env, 'rfc15:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
+  return cached(env, 'rfc16:' + venue + ':' + from + ':' + days, 60, async () => {   // 1 minute, so roster changes in Roubler show up quickly
     const token = await roublerRefresh(env);
     const [empRes, shRes] = await Promise.all([
       roublerEmployeeList(env, token),
@@ -1377,7 +1377,10 @@ async function rosterForecast(env, venue, days, startToday) {   // startToday: b
       d.people.push({ name: String(x.employee.fullName || '').replace(/\s+/g, ' ').trim(), start: x.startTime, end: x.endTime, hours: x.hours, cost: total, section: cls.section, draft: x.published === false, estimated: est });
     });
     // The usual sales for each weekday: the average of that weekday over its last 4 occurrences (incl. GST).
-    const hFrom = addDaysStr(today, -42), hTo = addDaysStr(today, -1), budget = { left: 25 };
+    const hFrom = addDaysStr(today, -42), budget = { left: 25 };
+    // After 5pm today's trading is (nearly) finished, so today counts towards the recent trend as well.
+    const todayDone = toBrisbane(new Date()).hour >= 17;
+    const hTo = todayDone ? today : addDaysStr(today, -1);
     let hist = { days: [], pending: 0 };
     try { hist = venue === 'guncotton' ? await gcDaily(env, hFrom, hTo, budget) : await squareDailySummary(env, hFrom, hTo, budget, 'doughgirlz'); } catch (e) {}
     const sales = {}; hist.days.forEach((d) => { sales[d.date] = (sales[d.date] || 0) + d.sales * 1.1; });
@@ -1395,7 +1398,7 @@ async function rosterForecast(env, venue, days, startToday) {   // startToday: b
     // day can't swing it). The expected take-ins for upcoming days move by that much (kept within -25% / +35%).
     const trendOver = (n) => {
       let A = 0, B = 0, N = 0;
-      for (let k = 1; k <= n; k++) {
+      for (let k = todayDone ? 0 : 1; k <= (todayDone ? n - 1 : n); k++) {
         const t = addDaysStr(today, -k); if (!(sales[t] > 0)) continue;
         const prior = []; for (let j = 1; j <= 4; j++) { const p = addDaysStr(t, -7 * j); if (sales[p] > 0) prior.push(sales[p]); }
         if (prior.length < 2) continue;
@@ -4194,7 +4197,7 @@ export default {
       if (!loggedIn) return json({ error: 'auth' }, 401);
       const venue = url.searchParams.get('venue') === 'doughgirlz' ? 'doughgirlz' : 'guncotton';
       const days = Math.max(1, Math.min(21, parseInt(url.searchParams.get('days') || '14', 10) || 14));
-      if (url.searchParams.get('fresh') === '1') { const k = 'rfc15:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
+      if (url.searchParams.get('fresh') === '1') { const k = 'rfc16:' + venue + ':' + addDaysStr(toBrisbane(new Date()).dateStr, 1) + ':' + days; MEMO.delete(k); try { await env.TOKENS.delete(k); } catch (e) {} }   // Refresh button: skip the saved copy
       try { const r = await rosterForecast(env, venue, days); return json(owner ? r : { ...r, days: r.days.map((d) => ({ ...d, people: d.people.map(({ cost, ...rest }) => rest), draftWages: undefined })) }); }
       catch (e) { return json({ error: String(e && e.message || e) }); }
     }
